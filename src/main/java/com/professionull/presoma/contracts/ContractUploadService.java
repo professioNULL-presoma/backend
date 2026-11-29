@@ -57,13 +57,16 @@ class ContractUploadService {
                 .contains(name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
             throw UploadException.unsupportedType();
         }
-        if (!Boolean.TRUE.equals(request.agreed()) || request.consentDocumentId() == null) {
+        if (!Boolean.TRUE.equals(request.agreed())) {
+            throw UploadException.consentRequired();
+        }
+        if (request.consentDocumentId() == null) {
             throw UploadException.invalidConsent();
         }
         validateConsent(Set.of(request.consentDocumentId()));
 
         UUID id = UUID.randomUUID();
-        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType());
+        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes());
         db.sql("""
                 INSERT INTO uploads (id, user_id, consent_document_id, agreed_at, object_key, display_name,
                                      file_type, file_size_bytes, expires_at, storage_bucket, object_url)

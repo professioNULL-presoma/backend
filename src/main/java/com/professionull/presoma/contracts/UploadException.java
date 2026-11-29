@@ -28,6 +28,10 @@ final class UploadException extends RuntimeException {
         return new UploadException(HttpStatus.CONFLICT, code, message);
     }
 
+    static UploadException consentRequired() {
+        return new UploadException(HttpStatus.BAD_REQUEST, "CONSENT_REQUIRED", "계약서 처리 동의를 확인해 주세요.");
+    }
+
     static UploadException invalidConsent() {
         return new UploadException(HttpStatus.BAD_REQUEST, "INVALID_CONSENT", "필수 계약 처리 동의를 확인해 주세요.");
     }

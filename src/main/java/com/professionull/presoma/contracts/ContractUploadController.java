@@ -62,7 +62,8 @@ public class ContractUploadController {
     @ExceptionHandler(AuthException.class)
     ResponseEntity<ErrorBody> authError(AuthException error) {
         if (error.status() == HttpStatus.UNAUTHORIZED) {
-            return error(new UploadException(error.status(), "INVALID_TOKEN", "다시 로그인해 주세요."));
+            String code = error.isTokenExpired() ? "TOKEN_EXPIRED" : "INVALID_TOKEN";
+            return error(new UploadException(error.status(), code, error.getMessage()));
         }
         return error(UploadException.unavailable());
     }

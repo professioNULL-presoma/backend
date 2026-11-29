@@ -4,11 +4,14 @@ import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -19,6 +22,7 @@ import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
@@ -65,20 +69,26 @@ class UploadStorage {
         presigner = presignerBuilder.build();
     }
 
-    SignedGrant sign(UUID id, String contentType) {
+    SignedGrant sign(UUID id, String contentType, long fileSize) {
         if (bucket.isBlank()) {
             throw UploadException.unavailable();
         }
         String key = prefix + id;
         try {
             PutObjectRequest put = PutObjectRequest.builder().bucket(bucket).key(key)
-                    .contentType(contentType).ifNoneMatch("*").build();
+                    .contentType(contentType).contentLength(fileSize).ifNoneMatch("*").build();
             var presigned = presigner.presignPutObject(builder -> builder.signatureDuration(GRANT_DURATION)
                     .putObjectRequest(put));
             String url = presigned.url().toExternalForm();
+            if (presigned.signedHeaders().entrySet().stream().noneMatch(header ->
+                    header.getKey().equalsIgnoreCase("Content-Length")
+                            && header.getValue().equals(List.of(Long.toString(fileSize))))) {
+                throw UploadException.unavailable();
+            }
             Map<String, String> headers = new LinkedHashMap<>();
             presigned.signedHeaders().forEach((name, values) -> {
-                if (!name.equalsIgnoreCase("host")) {
+                // A browser sends Content-Length itself for a File body.
+                if (!name.equalsIgnoreCase("host") && !name.equalsIgnoreCase("Content-Length")) {
                     headers.put(name, String.join(",", values));
                 }
             });
@@ -144,6 +154,39 @@ class UploadStorage {
             return false;
         }
     }
+
+    Stream<CleanupObject> cleanupCandidates() {
+        if (bucket.isBlank()) {
+            throw new IllegalStateException("UPLOAD_S3_BUCKET is required for cleanup");
+        }
+        return s3.listObjectsV2Paginator(request -> request.bucket(bucket).prefix(prefix))
+                .contents().stream()
+                .filter(object -> object.key().startsWith(prefix) && object.eTag() != null)
+                .map(object -> new CleanupObject(bucket, object.key(), object.eTag(), object.lastModified()));
+    }
+
+    void deleteExpired(CleanupObject object) {
+        if (!bucket.equals(object.bucket()) || !object.objectKey().startsWith(prefix)) {
+            throw new IllegalArgumentException("Cleanup object is outside the configured S3 location");
+        }
+        try {
+            var head = s3.headObject(request -> request.bucket(object.bucket()).key(object.objectKey())
+                    .ifMatch(object.etag()));
+            var delete = DeleteObjectRequest.builder().bucket(object.bucket()).key(object.objectKey());
+            if (head.versionId() != null) {
+                delete.versionId(head.versionId());
+            } else {
+                delete.ifMatch(object.etag());
+            }
+            s3.deleteObject(delete.build());
+        } catch (S3Exception exception) {
+            if (exception.statusCode() != 404 && exception.statusCode() != 412) {
+                throw exception;
+            }
+        }
+    }
+
+    record CleanupObject(String bucket, String objectKey, String etag, Instant lastModified) {}
 
     private static UploadException mismatchedSize() {
         return UploadException.invalidFile("INVALID_FILE", "업로드한 파일 크기가 발급 요청과 달라요.");
