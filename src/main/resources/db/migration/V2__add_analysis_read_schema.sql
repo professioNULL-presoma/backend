@@ -67,6 +67,9 @@ CREATE TABLE contract_reviews (
     started_at TIMESTAMPTZ,
     completed_at TIMESTAMPTZ,
     error_code VARCHAR(50),
+    CONSTRAINT contract_reviews_completed_at_required CHECK (
+        result_status <> 'COMPLETED' OR completed_at IS NOT NULL
+    ),
     UNIQUE (contract_detail_id, revision_no),
     UNIQUE (contract_id, id),
     FOREIGN KEY (contract_id, contract_detail_id) REFERENCES contract_details (contract_id, id)
