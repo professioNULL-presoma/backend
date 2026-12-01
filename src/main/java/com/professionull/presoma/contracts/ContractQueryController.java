@@ -106,6 +106,34 @@ public class ContractQueryController {
                                OffsetDateTime createdAt, OffsetDateTime analyzedAt, LeaseSummary summary) {}
     public record LeaseSummary(String leaseType, Long deposit, Long monthlyRent, Long maintenanceFee) {}
 
+    @GetMapping("/api/v1/contracts/{id}")
+    public ResponseEntity<Envelope<ContractStatus>> status(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable("id") UUID contractId) {
+        UUID userId = auth.currentMember(authorization).id();
+        return db.sql("""
+                SELECT c.processing_status, o.id AS attempt_id,
+                       CASE WHEN c.processing_status = 'RETAKE_REQUIRED' THEN o.retake_pages END AS retake_pages
+                FROM contracts c
+                LEFT JOIN LATERAL (
+                    SELECT id, retake_pages FROM ocr_results
+                    WHERE contract_id = c.id AND status = 'ACTIVE' AND deleted_at IS NULL
+                    ORDER BY attempt_no DESC LIMIT 1
+                ) o ON true
+                WHERE c.id = :contractId AND c.user_id = :userId
+                  AND c.deleted_at IS NULL AND c.status IN ('ACTIVE', 'PRIVATE')
+                """)
+                .param("contractId", contractId).param("userId", userId)
+                .query((row, index) -> {
+                    String pages = row.getString("retake_pages");
+                    return new ContractStatus(contractId, row.getString("processing_status"),
+                            row.getObject("attempt_id", UUID.class),
+                            pages == null ? json.createArrayNode() : json.readTree(pages));
+                }).optional()
+                .map(status -> ResponseEntity.ok(Envelope.ok(status)))
+                .orElseGet(() -> error(HttpStatus.NOT_FOUND, "CONTRACT_NOT_FOUND", "계약서를 찾을 수 없어요."));
+    }
+
     @GetMapping("/api/contracts/{id}/analysis")
     public ResponseEntity<Envelope<Analysis>> analysis(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
@@ -157,6 +185,8 @@ public class ContractQueryController {
         return ResponseEntity.status(status).body(new Envelope<>(false, null, new ErrorBody(code, message)));
     }
 
+    public record ContractStatus(UUID contractId, String processingStatus, UUID analysisAttemptId,
+                                 JsonNode retakePages) {}
     public record ContractSummary(UUID id, String title, String processingStatus, OffsetDateTime createdAt) {}
     public record ContractConditions(String propertyType, String propertyAddressMasked, Long depositAmount,
                                      Long monthlyRentAmount, Long maintenanceFeeAmount) {}

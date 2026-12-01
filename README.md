@@ -65,3 +65,26 @@ docker compose up -d --wait
 런타임 역할에는 업로드 접두사로 제한한 `s3:ListBucket`과 객체 단위 `s3:DeleteObject` 권한이 필요하다. 버전 관리 버킷에서 활성화하려면 대상 버전 삭제 권한도 준비한다. 등록된 원본이 같은 접두사에 있으므로 접두사 전체에 일괄 만료 규칙을 적용하면 안 된다.
 
 런타임 역할의 접두사 제한 목록 권한은 파일 누락 확인에도 사용한다. 누락을 확인하면 등록 API는 409 `UPLOAD_NOT_READY`를 반환하고, 목록 조회까지 거절되면 접근 오류와 누락을 구분할 수 없어 503을 반환한다.
+
+## 단건 분석 상태와 재촬영
+
+두 API 모두 `Authorization: Bearer <accessToken>`이 필요하다. 다른 회원의 계약서나 삭제된 계약서는 404 `CONTRACT_NOT_FOUND`로 응답한다.
+
+- `GET /api/v1/contracts/{id}`는 200과 `data.contractId`, `data.processingStatus`, `data.analysisAttemptId`, `data.retakePages`를 반환한다. 분석 시도가 없으면 ID는 `null`이다. 재촬영이 필요한 동안 최신 시도의 재촬영 페이지 정보를 반환하고, 그 외에는 빈 배열이다.
+- `POST /api/v1/contracts/{id}/attempts`는 `RETAKE_REQUIRED` 또는 `FAILED`인 계약서에 새 파일 세트를 등록한다. 먼저 각 파일의 `POST /api/v1/uploads` 권한을 발급받고 S3에 PUT한다. 파일 세트는 계약서 전체이며, 사진 여러 장이면 페이지 순서대로 보낸다.
+
+```json
+{
+  "previousAttemptId": "<단건 조회에서 받은 analysisAttemptId>",
+  "files": [
+    {
+      "uploadId": "<권한 발급 응답의 uploadId>",
+      "objectUrl": "<권한 발급 응답의 objectUrl>",
+      "uploadOrder": 1
+    }
+  ],
+  "consentDocumentIds": ["<시행 중인 계약서 처리 동의 문서 ID>"]
+}
+```
+
+재촬영 등록은 201과 기존 `contractId`, 새 `analysisAttemptId`, `analysisStatus: "UPLOADED"`, `hasResult`를 반환한다. 같은 등록을 재전송하면 200과 이미 생성된 시도 ID를 반환한다. 재촬영할 수 없는 상태는 409 `RETAKE_NOT_ALLOWED`, 요청의 시도 ID가 최신 시도와 다르면 409 `ANALYSIS_ATTEMPT_CHANGED`다. 이전 공개 결과가 있으면 유지한다.
