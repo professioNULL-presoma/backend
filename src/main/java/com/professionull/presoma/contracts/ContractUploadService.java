@@ -30,6 +30,7 @@ class ContractUploadService {
     static final String PDF = "application/pdf";
     static final String JPEG = "image/jpeg";
     static final String PNG = "image/png";
+    private static final Set<String> IN_PROGRESS = Set.of("UPLOADED", "OCR_PROCESSING", "EXTRACTING", "REVIEWING");
     private static final String CONTRACT_PROCESSING = "CONTRACT_PROCESSING";
     private static final Map<String, Set<String>> EXTENSIONS = Map.of(
             PDF, Set.of("pdf"), JPEG, Set.of("jpg", "jpeg"), PNG, Set.of("png"));
@@ -184,7 +185,10 @@ class ContractUploadService {
     }
 
     private void validateRetake(RetakeTarget target, UUID previousAttemptId) {
-        if (!Set.of("RETAKE_REQUIRED", "FAILED").contains(target.status())) {
+        if (IN_PROGRESS.contains(target.status())) {
+            throw UploadException.conflict("ANALYSIS_IN_PROGRESS", "이미 계약서를 분석하고 있어요.");
+        }
+        if (!"RETAKE_REQUIRED".equals(target.status()) && !"FAILED".equals(target.status())) {
             throw UploadException.conflict("RETAKE_NOT_ALLOWED", "다시 올릴 수 있는 분석 상태가 아니에요.");
         }
         var latestAttempt = db.sql("""

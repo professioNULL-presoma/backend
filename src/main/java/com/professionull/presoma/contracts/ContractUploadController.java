@@ -49,12 +49,13 @@ public class ContractUploadController {
         return registrationResponse(uploads.register(memberId(authorization), request));
     }
 
-    @PostMapping("/contracts/{id}/attempts")
+    @PostMapping("/contracts/{contractId}/analyses")
     public ResponseEntity<Registration> retake(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable("id") UUID contractId,
+            @PathVariable("contractId") UUID contractId,
             @RequestBody RetakeRequest request) {
-        return registrationResponse(uploads.retake(memberId(authorization), contractId, request));
+        Registration receipt = uploads.retake(memberId(authorization), contractId, request).registration();
+        return ResponseEntity.accepted().body(receipt);
     }
 
     private ResponseEntity<Registration> registrationResponse(Receipt receipt) {
@@ -88,7 +89,7 @@ public class ContractUploadController {
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     ResponseEntity<ErrorBody> invalidContractId() {
-        return error(UploadException.invalid("id", "계약서 ID를 확인해 주세요."));
+        return error(UploadException.invalid("contractId", "계약서 ID를 확인해 주세요."));
     }
 
     @ExceptionHandler(DataAccessException.class)

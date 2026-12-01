@@ -106,17 +106,18 @@ public class ContractQueryController {
                                OffsetDateTime createdAt, OffsetDateTime analyzedAt, LeaseSummary summary) {}
     public record LeaseSummary(String leaseType, Long deposit, Long monthlyRent, Long maintenanceFee) {}
 
-    @GetMapping("/api/v1/contracts/{id}")
+    @GetMapping("/api/v1/contracts/{contractId}")
     public ResponseEntity<Envelope<ContractStatus>> status(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable("id") UUID contractId) {
+            @PathVariable("contractId") UUID contractId) {
         UUID userId = auth.currentMember(authorization).id();
         return db.sql("""
-                SELECT c.processing_status, o.id AS attempt_id,
+                SELECT c.processing_status, c.created_at, c.updated_at, r.id IS NOT NULL AS has_result,
+                       r.completed_at AS analyzed_at, o.id AS attempt_id, o.processing_status AS ocr_status,
                        CASE WHEN c.processing_status = 'RETAKE_REQUIRED' THEN o.retake_pages END AS retake_pages
-                FROM contracts c
+                """ + PUBLISHED_RESULT + """
                 LEFT JOIN LATERAL (
-                    SELECT id, retake_pages FROM ocr_results
+                    SELECT id, processing_status, retake_pages FROM ocr_results
                     WHERE contract_id = c.id AND status = 'ACTIVE' AND deleted_at IS NULL
                     ORDER BY attempt_no DESC LIMIT 1
                 ) o ON true
@@ -126,8 +127,12 @@ public class ContractQueryController {
                 .param("contractId", contractId).param("userId", userId)
                 .query((row, index) -> {
                     String pages = row.getString("retake_pages");
-                    return new ContractStatus(contractId, row.getString("processing_status"),
-                            row.getObject("attempt_id", UUID.class),
+                    String status = row.getString("processing_status");
+                    return new ContractStatus(contractId, row.getObject("attempt_id", UUID.class), status,
+                            row.getBoolean("has_result"), row.getObject("created_at", OffsetDateTime.class),
+                            row.getObject("updated_at", OffsetDateTime.class),
+                            row.getObject("analyzed_at", OffsetDateTime.class),
+                            failureFor(status, row.getString("ocr_status")),
                             pages == null ? json.createArrayNode() : json.readTree(pages));
                 }).optional()
                 .map(status -> ResponseEntity.ok(Envelope.ok(status)))
@@ -185,8 +190,20 @@ public class ContractQueryController {
         return ResponseEntity.status(status).body(new Envelope<>(false, null, new ErrorBody(code, message)));
     }
 
-    public record ContractStatus(UUID contractId, String processingStatus, UUID analysisAttemptId,
-                                 JsonNode retakePages) {}
+    private static AnalysisFailure failureFor(String analysisStatus, String ocrStatus) {
+        if (!"FAILED".equals(analysisStatus)) {
+            return null;
+        }
+        if ("FAILED".equals(ocrStatus)) {
+            return new AnalysisFailure("OCR_FAILED", "계약서 내용을 읽지 못했어요. 선명한 파일로 다시 시도해 주세요.");
+        }
+        return new AnalysisFailure("ANALYSIS_FAILED", "계약서를 분석하지 못했어요. 다시 시도해 주세요.");
+    }
+
+    public record ContractStatus(UUID contractId, UUID analysisAttemptId, String analysisStatus, boolean hasResult,
+                                 OffsetDateTime createdAt, OffsetDateTime updatedAt, OffsetDateTime analyzedAt,
+                                 AnalysisFailure failure, JsonNode retakePages) {}
+    public record AnalysisFailure(String code, String message) {}
     public record ContractSummary(UUID id, String title, String processingStatus, OffsetDateTime createdAt) {}
     public record ContractConditions(String propertyType, String propertyAddressMasked, Long depositAmount,
                                      Long monthlyRentAmount, Long maintenanceFeeAmount) {}

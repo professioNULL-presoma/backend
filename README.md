@@ -70,8 +70,8 @@ docker compose up -d --wait
 
 두 API 모두 `Authorization: Bearer <accessToken>`이 필요하다. 다른 회원의 계약서나 삭제된 계약서는 404 `CONTRACT_NOT_FOUND`로 응답한다.
 
-- `GET /api/v1/contracts/{id}`는 200과 `data.contractId`, `data.processingStatus`, `data.analysisAttemptId`, `data.retakePages`를 반환한다. 분석 시도가 없으면 ID는 `null`이다. 재촬영이 필요한 동안 최신 시도의 재촬영 페이지 정보를 반환하고, 그 외에는 빈 배열이다.
-- `POST /api/v1/contracts/{id}/attempts`는 `RETAKE_REQUIRED` 또는 `FAILED`인 계약서에 새 파일 세트를 등록한다. 먼저 각 파일의 `POST /api/v1/uploads` 권한을 발급받고 S3에 PUT한다. 파일 세트는 계약서 전체이며, 사진 여러 장이면 페이지 순서대로 보낸다.
+- `GET /api/v1/contracts/{contractId}`는 200과 `data`에 `contractId`, `analysisAttemptId`, `analysisStatus`, `hasResult`, `createdAt`, `updatedAt`, `analyzedAt`, `failure`, `retakePages`를 반환한다. 분석 시도가 없으면 `analysisAttemptId`는 `null`이다. `analyzedAt`은 이전 공개 성공본이 있으면 그 완료 시각이다. `failure`는 `FAILED`일 때만 공개용 `{code,message}`를 담는다. `retakePages`는 `RETAKE_REQUIRED`일 때 최신 시도의 재촬영 페이지 번호를 담고 그 외에는 빈 배열이다.
+- `POST /api/v1/contracts/{contractId}/analyses`는 `RETAKE_REQUIRED` 또는 `FAILED`인 계약서에 새 파일 세트를 등록한다. 먼저 각 파일의 `POST /api/v1/uploads` 권한을 발급받고 S3에 PUT한다. 파일 세트는 계약서 전체이며, 사진 여러 장이면 페이지 순서대로 보낸다.
 
 ```json
 {
@@ -87,4 +87,4 @@ docker compose up -d --wait
 }
 ```
 
-재촬영 등록은 201과 기존 `contractId`, 새 `analysisAttemptId`, `analysisStatus: "UPLOADED"`, `hasResult`를 반환한다. 같은 등록을 재전송하면 200과 이미 생성된 시도 ID를 반환한다. 재촬영할 수 없는 상태는 409 `RETAKE_NOT_ALLOWED`, 요청의 시도 ID가 최신 시도와 다르면 409 `ANALYSIS_ATTEMPT_CHANGED`다. 이전 공개 결과가 있으면 유지한다.
+재분석 접수는 202와 기존 `contractId`, 새 `analysisAttemptId`, `analysisStatus: "UPLOADED"`, `hasResult`를 반환한다. 동일 요청을 재전송하면 202와 이미 생성된 시도 ID를 반환한다. 새 요청을 보냈는데 처리 중이면 409 `ANALYSIS_IN_PROGRESS`, 재촬영할 수 없는 상태면 409 `RETAKE_NOT_ALLOWED`, 요청의 시도 ID가 최신 시도와 다르면 409 `ANALYSIS_ATTEMPT_CHANGED`다. 이전 공개 결과가 있으면 유지한다.
