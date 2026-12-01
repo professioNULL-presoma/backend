@@ -59,11 +59,14 @@ final class JwtAccessTokens {
             JWTClaimsSet claims = token.getJWTClaimsSet();
             Date expiresAt = claims.getExpirationTime();
             String subject = claims.getSubject();
-            if (!ISSUER.equals(claims.getIssuer()) || expiresAt == null || !expiresAt.toInstant().isAfter(Instant.now())
-                    || subject == null) {
+            if (!ISSUER.equals(claims.getIssuer()) || expiresAt == null || subject == null) {
                 throw AuthException.invalidToken();
             }
-            return UUID.fromString(subject);
+            UUID userId = UUID.fromString(subject);
+            if (!expiresAt.toInstant().isAfter(Instant.now())) {
+                throw AuthException.expiredToken();
+            }
+            return userId;
         } catch (ParseException | JOSEException | IllegalArgumentException exception) {
             throw AuthException.invalidToken();
         }
