@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Locale;
-import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.context.annotation.Profile;
@@ -23,8 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Profile("postgres")
 public class AuthService {
     private static final String SIGNUP_PRIVACY = "SIGNUP_PRIVACY";
-    private static final Set<String> CONSENT_TYPES = Set.of(
-            SIGNUP_PRIVACY, "CONTRACT_PROCESSING", "EXPERT_SHARING", "RESEARCH_USE");
+    private static final List<String> CONTRACT_TYPES = List.of("CONTRACT_PROCESSING", "EXPERT_SHARING", "RESEARCH_USE");
     private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
     private static final Pattern LETTER = Pattern.compile("[A-Za-z]");
     private static final Pattern DIGIT = Pattern.compile("[0-9]");
@@ -46,10 +44,13 @@ public class AuthService {
         String nickname = request.nickname() == null ? "" : request.nickname().strip();
         String password = request.password();
         int nicknameLength = nickname.codePointCount(0, nickname.length());
-        if (nicknameLength < 2 || nicknameLength > 20 || !validSignupPassword(password)) {
-            throw AuthException.invalidInput();
+        if (nicknameLength < 2 || nicknameLength > 20) {
+            throw AuthException.invalidInput("nickname");
         }
-        ConsentDocument document = consentDocument(SIGNUP_PRIVACY);
+        if (!validSignupPassword(password)) {
+            throw AuthException.invalidInput("password");
+        }
+        ConsentDocument document = latestDocument(SIGNUP_PRIVACY);
         if (!List.of(document.id()).equals(request.agreedConsentDocumentIds())) {
             throw new AuthException(HttpStatus.BAD_REQUEST, "INVALID_CONSENT",
                     "현재 시행 중인 가입 동의 문서를 확인해 주세요.");
@@ -80,6 +81,9 @@ public class AuthService {
     @Transactional
     public LoginResult login(LoginRequest request) {
         String email = normalizeEmail(request.email());
+        if (request.password() == null || request.password().isEmpty()) {
+            throw AuthException.invalidInput("password");
+        }
         if (!validPasswordLength(request.password())) {
             throw AuthException.invalidCredentials();
         }
@@ -108,38 +112,62 @@ public class AuthService {
     }
 
     public Member currentMember(String authorization) {
+        UUID userId = tokens.requireUserId(authorization);
         return db.sql("SELECT id, nickname FROM users WHERE id = :id AND status = 'ACTIVE' AND deleted_at IS NULL")
-                .param("id", tokens.requireUserId(authorization))
+                .param("id", userId)
                 .query((row, index) -> new Member(row.getObject("id", UUID.class), row.getString("nickname")))
                 .optional().orElseThrow(AuthException::invalidToken);
     }
 
-    public ConsentDocument consentDocument(String type) {
-        if (!CONSENT_TYPES.contains(type)) {
-            throw AuthException.invalidInput();
+    public List<ConsentDocument> consentDocuments(String scope, String authorization) {
+        return switch (scope.toLowerCase(Locale.ROOT)) {
+            case "signup" -> currentDocuments(List.of(SIGNUP_PRIVACY));
+            case "contract" -> {
+                currentMember(authorization);
+                yield currentDocuments(CONTRACT_TYPES);
+            }
+            default -> throw AuthException.invalidInput("scope");
+        };
+    }
+
+    public ConsentDocument consentDocument(String type, String authorization) {
+        String documentType = type.toUpperCase(Locale.ROOT).replace('-', '_');
+        if (!SIGNUP_PRIVACY.equals(documentType)) {
+            if (!CONTRACT_TYPES.contains(documentType)) {
+                throw AuthException.invalidInput("type");
+            }
+            currentMember(authorization);
         }
+        return latestDocument(documentType);
+    }
+
+    private ConsentDocument latestDocument(String type) {
+        return currentDocuments(List.of(type)).stream().findFirst()
+                .orElseThrow(() -> new AuthException(HttpStatus.NOT_FOUND, "CONSENT_DOCUMENT_NOT_FOUND",
+                        "현재 시행 중인 동의 문서가 없어요."));
+    }
+
+    private List<ConsentDocument> currentDocuments(List<String> types) {
         return db.sql("""
-                SELECT id, document_type, version, title, content, is_required, effective_at
+                SELECT DISTINCT ON (document_type) id, document_type, version, title, content, is_required,
+                    effective_at, created_at
                 FROM consent_documents
-                WHERE document_type = :type AND status = 'ACTIVE'
+                WHERE document_type IN (:types) AND status = 'ACTIVE'
                   AND deleted_at IS NULL AND effective_at <= CURRENT_TIMESTAMP
-                ORDER BY effective_at DESC, created_at DESC, id DESC
-                LIMIT 1
+                ORDER BY document_type, effective_at DESC, created_at DESC, id DESC
                 """)
-                .param("type", type)
+                .param("types", types)
                 .query((row, index) -> new ConsentDocument(row.getObject("id", UUID.class),
                         row.getString("document_type"), row.getString("version"), row.getString("title"),
                         row.getString("content"), row.getBoolean("is_required"),
                         row.getObject("effective_at", OffsetDateTime.class)))
-                .optional()
-                .orElseThrow(() -> new AuthException(HttpStatus.NOT_FOUND, "CONSENT_DOCUMENT_NOT_FOUND",
-                        "현재 시행 중인 동의 문서가 없어요."));
+                .list();
     }
 
     private static String normalizeEmail(String input) {
         String email = input == null ? "" : input.strip().toLowerCase(Locale.ROOT);
         if (email.length() > 255 || !EMAIL.matcher(email).matches()) {
-            throw AuthException.invalidInput();
+            throw AuthException.invalidInput("email");
         }
         return email;
     }

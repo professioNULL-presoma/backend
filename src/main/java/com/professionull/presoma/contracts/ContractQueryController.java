@@ -1,8 +1,6 @@
 package com.professionull.presoma.contracts;
 
-import com.professionull.presoma.auth.AuthController.Envelope;
-import com.professionull.presoma.auth.AuthController.ErrorBody;
-import com.professionull.presoma.auth.AuthException;
+import com.professionull.presoma.api.Envelope;
 import com.professionull.presoma.auth.AuthService;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -13,13 +11,11 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -139,22 +135,12 @@ public class ContractQueryController {
         return ResponseEntity.ok(Envelope.ok(result.get()));
     }
 
-    @ExceptionHandler(AuthException.class)
-    ResponseEntity<Envelope<Void>> handleAuthentication(AuthException exception) {
-        return error(exception.status(), exception.code(), exception.getMessage());
-    }
-
-    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    ResponseEntity<Envelope<Void>> handleInvalidParameter() {
-        return error(HttpStatus.BAD_REQUEST, "INVALID_INPUT", "요청 값을 확인해 주세요.");
-    }
-
     private JsonNode readFindings(String text) {
         return text == null ? json.createArrayNode() : json.readTree(text);
     }
 
     private static <T> ResponseEntity<Envelope<T>> error(HttpStatus status, String code, String message) {
-        return ResponseEntity.status(status).body(new Envelope<>(false, null, new ErrorBody(code, message)));
+        return ResponseEntity.status(status).body(Envelope.failure(code, message, List.of()));
     }
 
     public record ContractSummary(UUID id, String title, String processingStatus, OffsetDateTime createdAt) {}
