@@ -124,9 +124,10 @@ public class ContractQueryController {
         }
         var questions = db.sql("""
                 SELECT q.id, q.source, q.contract_review_id, q.field, q.question_text, q.evidence, q.display_order
-                FROM contract_questions q JOIN contracts c ON c.id = q.contract_id
+                """ + PUBLISHED_RESULT + """
+                JOIN contract_questions q ON q.contract_id = c.id
                 WHERE c.id = :id AND q.status = 'ACTIVE' AND q.deleted_at IS NULL
-                  AND (q.source = 'USER' OR q.contract_review_id = c.published_review_id)
+                  AND (q.source = 'USER' OR q.contract_review_id = r.id)
                 ORDER BY q.source, q.display_order
                 """).param("id", id).query(Question.class).list();
         return ResponseEntity.ok(Envelope.ok(questions));
