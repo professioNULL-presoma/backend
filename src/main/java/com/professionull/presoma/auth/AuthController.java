@@ -55,6 +55,17 @@ public class AuthController {
         return Envelope.ok(new Session(result.accessToken(), "Bearer", JwtAccessTokens.LIFETIME.toSeconds(), user));
     }
 
+    @GetMapping("/v1/users/{userId}")
+    public Envelope<Member> getUser(@PathVariable("userId") UUID userId,
+                                    @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false)
+                                    String authorization) {
+        Member member = auth.currentMember(authorization);
+        if (!member.id().equals(userId)) {
+            throw new AuthException(HttpStatus.FORBIDDEN, "FORBIDDEN", "본인의 회원 정보만 조회할 수 있어요.");
+        }
+        return Envelope.ok(member);
+    }
+
     @GetMapping("/auth/me")
     public Envelope<Member> me(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false)
                                String authorization) {
