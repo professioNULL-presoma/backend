@@ -105,44 +105,6 @@ public class ContractQueryController {
         return ResponseEntity.ok(Envelope.ok(new ContractPage(items, page, size, hasNext)));
     }
 
-    public record ContractPage(List<ContractItem> items, int page, int size, boolean hasNext) {}
-    public record ContractItem(UUID contractId, String title, String analysisStatus, boolean hasResult,
-                               OffsetDateTime createdAt, OffsetDateTime analyzedAt, LeaseSummary summary) {}
-    public record LeaseSummary(String leaseType, Long deposit, Long monthlyRent, Long maintenanceFee) {}
-
-    @GetMapping("/api/contracts/{id}/analysis")
-    public ResponseEntity<Envelope<Analysis>> analysis(
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable("id") UUID contractId) {
-        UUID userId = auth.currentMember(authorization).id();
-        var result = db.sql("""
-                SELECT c.title, c.processing_status, r.id AS review_id, r.summary, r.findings, r.completed_at,
-                       d.property_type, d.property_address_masked, d.deposit_amount,
-                       d.monthly_rent_amount, d.maintenance_fee_amount
-                """ + PUBLISHED_RESULT + """
-                WHERE c.id = :contractId AND c.user_id = :userId
-                  AND c.deleted_at IS NULL AND c.status IN ('ACTIVE', 'PRIVATE')
-                """)
-                .param("contractId", contractId)
-                .param("userId", userId)
-                .query((row, index) -> new Analysis(contractId, row.getString("title"),
-                        row.getString("processing_status"), row.getObject("review_id", UUID.class),
-                        row.getString("summary"), readFindings(row.getString("findings")),
-                        row.getObject("completed_at", OffsetDateTime.class),
-                        new ContractConditions(row.getString("property_type"), row.getString("property_address_masked"),
-                                row.getObject("deposit_amount", Long.class), row.getObject("monthly_rent_amount", Long.class),
-                                row.getObject("maintenance_fee_amount", Long.class))))
-                .optional();
-
-        if (result.isEmpty()) {
-            return error(HttpStatus.NOT_FOUND, "CONTRACT_NOT_FOUND", "계약서를 찾을 수 없어요.");
-        }
-        if (result.get().reviewId() == null) {
-            return error(HttpStatus.CONFLICT, "ANALYSIS_NOT_READY", "공개된 분석 결과가 아직 없어요.");
-        }
-        return ResponseEntity.ok(Envelope.ok(result.get()));
-    }
-
     public record CreateQuestion(String questionText) {}
     public record Question(UUID id, String source, UUID contractReviewId, String field,
                            String questionText, String evidence, int displayOrder) {}
@@ -201,6 +163,44 @@ public class ContractQueryController {
                 RETURNING id, source, contract_review_id, field, question_text, evidence, display_order
                 """).param("id", id).param("text", text).query(Question.class).single();
         return ResponseEntity.status(HttpStatus.CREATED).body(Envelope.ok(added));
+    }
+
+    public record ContractPage(List<ContractItem> items, int page, int size, boolean hasNext) {}
+    public record ContractItem(UUID contractId, String title, String analysisStatus, boolean hasResult,
+                               OffsetDateTime createdAt, OffsetDateTime analyzedAt, LeaseSummary summary) {}
+    public record LeaseSummary(String leaseType, Long deposit, Long monthlyRent, Long maintenanceFee) {}
+
+    @GetMapping("/api/contracts/{id}/analysis")
+    public ResponseEntity<Envelope<Analysis>> analysis(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable("id") UUID contractId) {
+        UUID userId = auth.currentMember(authorization).id();
+        var result = db.sql("""
+                SELECT c.title, c.processing_status, r.id AS review_id, r.summary, r.findings, r.completed_at,
+                       d.property_type, d.property_address_masked, d.deposit_amount,
+                       d.monthly_rent_amount, d.maintenance_fee_amount
+                """ + PUBLISHED_RESULT + """
+                WHERE c.id = :contractId AND c.user_id = :userId
+                  AND c.deleted_at IS NULL AND c.status IN ('ACTIVE', 'PRIVATE')
+                """)
+                .param("contractId", contractId)
+                .param("userId", userId)
+                .query((row, index) -> new Analysis(contractId, row.getString("title"),
+                        row.getString("processing_status"), row.getObject("review_id", UUID.class),
+                        row.getString("summary"), readFindings(row.getString("findings")),
+                        row.getObject("completed_at", OffsetDateTime.class),
+                        new ContractConditions(row.getString("property_type"), row.getString("property_address_masked"),
+                                row.getObject("deposit_amount", Long.class), row.getObject("monthly_rent_amount", Long.class),
+                                row.getObject("maintenance_fee_amount", Long.class))))
+                .optional();
+
+        if (result.isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, "CONTRACT_NOT_FOUND", "계약서를 찾을 수 없어요.");
+        }
+        if (result.get().reviewId() == null) {
+            return error(HttpStatus.CONFLICT, "ANALYSIS_NOT_READY", "공개된 분석 결과가 아직 없어요.");
+        }
+        return ResponseEntity.ok(Envelope.ok(result.get()));
     }
 
     @ExceptionHandler(AuthException.class)
