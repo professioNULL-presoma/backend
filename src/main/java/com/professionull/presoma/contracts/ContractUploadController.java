@@ -35,14 +35,14 @@ public class ContractUploadController {
     @ResponseStatus(HttpStatus.CREATED)
     public UploadGrant issue(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                              @RequestBody UploadRequest request) {
-        return uploads.issue(auth.currentMember(authorization).id(), request);
+        return uploads.issue(memberId(authorization), request);
     }
 
     @PostMapping("/contracts")
     public ResponseEntity<Registration> register(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestBody RegisterRequest request) {
-        Receipt receipt = uploads.register(auth.currentMember(authorization).id(), request);
+        Receipt receipt = uploads.register(memberId(authorization), request);
         Registration body = receipt.registration();
         if (receipt.replayed()) {
             return ResponseEntity.ok(body);
@@ -50,9 +50,16 @@ public class ContractUploadController {
         return ResponseEntity.created(URI.create("/api/v1/contracts/" + body.contractId())).body(body);
     }
 
+    private UUID memberId(String authorization) {
+        return auth.currentMember(authorization).id();
+    }
+
     @ExceptionHandler(DataAccessException.class)
     ResponseEntity<Envelope<Void>> dataError() {
-        UploadException error = UploadException.unavailable();
+        return error(UploadException.unavailable());
+    }
+
+    private ResponseEntity<Envelope<Void>> error(UploadException error) {
         return ResponseEntity.status(error.status()).body(Envelope.failure(error.code(), error.getMessage(), error.details()));
     }
 
