@@ -28,16 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 public class ContractQueryController {
     private static final Set<String> ANALYSIS_STATES = Set.of("UPLOADED", "OCR_PROCESSING", "EXTRACTING",
             "REVIEWING", "RETAKE_REQUIRED", "COMPLETED", "FAILED");
-    private static final String PUBLISHED_RESULT = """
-                FROM contracts c
-                LEFT JOIN (
-                    contract_reviews r
-                    JOIN contract_details d ON d.id = r.contract_detail_id AND d.contract_id = r.contract_id
-                     AND d.status = 'ACTIVE' AND d.deleted_at IS NULL AND d.extraction_status = 'COMPLETED'
-                )
-                  ON r.id = c.published_review_id AND r.contract_id = c.id
-                 AND r.status = 'ACTIVE' AND r.deleted_at IS NULL AND r.result_status = 'COMPLETED'
-            """;
+    private static final String PUBLISHED_RESULT = PublishedResult.FROM_CONTRACT;
 
     private final AuthService auth;
     private final JdbcClient db;

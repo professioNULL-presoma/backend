@@ -100,11 +100,11 @@ class ContractUploadService {
         }
         // Serialize retakes for the same contract, including requests with different upload IDs.
         RetakeTarget target = db.sql("""
-                SELECT id, processing_status, published_review_id IS NOT NULL AS has_result
-                FROM contracts
-                WHERE id = :contractId AND user_id = :userId
-                  AND deleted_at IS NULL AND status IN ('ACTIVE', 'PRIVATE')
-                FOR UPDATE
+                SELECT c.id, c.processing_status, r.id IS NOT NULL AS has_result
+                """ + PublishedResult.FROM_CONTRACT + """
+                WHERE c.id = :contractId AND c.user_id = :userId
+                  AND c.deleted_at IS NULL AND c.status IN ('ACTIVE', 'PRIVATE')
+                FOR UPDATE OF c
                 """).param("contractId", contractId).param("userId", userId)
                 .query((row, index) -> new RetakeTarget(row.getObject("id", UUID.class),
                         row.getString("processing_status"), row.getBoolean("has_result")))
@@ -176,6 +176,11 @@ class ContractUploadService {
                 """).param("ids", ids).update();
         if (target != null) {
             db.sql("""
+                    UPDATE ocr_results SET superseded_analysis_status = :status
+                    WHERE id = :previousAttemptId AND contract_id = :contractId
+                    """).param("status", target.status()).param("previousAttemptId", previousAttemptId)
+                    .param("contractId", contractId).update();
+            db.sql("""
                     UPDATE contracts SET processing_status = 'UPLOADED', updated_at = CURRENT_TIMESTAMP
                     WHERE id = :contractId
                     """).param("contractId", contractId).update();
@@ -232,9 +237,10 @@ class ContractUploadService {
                            UUID previousAttemptId, Set<UUID> consentIds) {
         UUID targetId = target == null ? null : target.id();
         Registration prior = db.sql("""
-                SELECT c.id, f.ocr_result_id, c.processing_status, c.published_review_id IS NOT NULL AS has_result
-                FROM contract_files f
-                JOIN contracts c ON c.id = f.contract_id
+                SELECT c.id, f.ocr_result_id, COALESCE(o.superseded_analysis_status, c.processing_status) AS processing_status,
+                       r.id IS NOT NULL AS has_result
+                """ + PublishedResult.FROM_CONTRACT + """
+                JOIN contract_files f ON c.id = f.contract_id
                 JOIN ocr_results o ON o.contract_id = c.id AND o.id = f.ocr_result_id
                 WHERE f.upload_id = :uploadId AND c.user_id = :userId
                   AND c.status IN ('ACTIVE', 'PRIVATE') AND c.deleted_at IS NULL
