@@ -35,6 +35,20 @@ public class ContractUploadController {
         this.uploads = uploads;
     }
 
+    @PostMapping("/contracts/{contractId}/analyses")
+    public ResponseEntity<Registration> retake(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable("contractId") UUID contractId,
+            @RequestBody RetakeRequest request) {
+        Registration receipt = uploads.retake(memberId(authorization), contractId, request).registration();
+        return ResponseEntity.accepted().body(receipt);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<?> invalidContractId() {
+        return error(UploadException.invalid("contractId", "계약서 ID를 확인해 주세요."));
+    }
+
     @PostMapping("/uploads")
     @ResponseStatus(HttpStatus.CREATED)
     public UploadGrant issue(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
@@ -46,19 +60,7 @@ public class ContractUploadController {
     public ResponseEntity<Registration> register(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestBody RegisterRequest request) {
-        return registrationResponse(uploads.register(memberId(authorization), request));
-    }
-
-    @PostMapping("/contracts/{contractId}/analyses")
-    public ResponseEntity<Registration> retake(
-            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable("contractId") UUID contractId,
-            @RequestBody RetakeRequest request) {
-        Registration receipt = uploads.retake(memberId(authorization), contractId, request).registration();
-        return ResponseEntity.accepted().body(receipt);
-    }
-
-    private ResponseEntity<Registration> registrationResponse(Receipt receipt) {
+        Receipt receipt = uploads.register(memberId(authorization), request);
         Registration body = receipt.registration();
         if (receipt.replayed()) {
             return ResponseEntity.ok(body);
@@ -85,11 +87,6 @@ public class ContractUploadController {
     @ExceptionHandler({HttpMessageNotReadableException.class, HttpMediaTypeNotSupportedException.class})
     ResponseEntity<ErrorBody> unreadableBody() {
         return error(UploadException.invalid("body", "요청 본문을 확인해 주세요."));
-    }
-
-    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    ResponseEntity<ErrorBody> invalidContractId() {
-        return error(UploadException.invalid("contractId", "계약서 ID를 확인해 주세요."));
     }
 
     @ExceptionHandler(DataAccessException.class)
