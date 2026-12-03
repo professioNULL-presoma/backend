@@ -21,7 +21,7 @@ BEGIN
     INSERT INTO contract_questions
         (contract_id, contract_review_id, source, finding_id, field, question_text, evidence, display_order)
     SELECT NEW.contract_id, NEW.id, 'AI', f->>'id', f->>'topic', f->>'question',
-           f->'evidence'->0->>'quote', position
+           f->'evidence'->0->>'text', position
     FROM jsonb_array_elements(NEW.findings) WITH ORDINALITY AS findings(f, position)
     WHERE btrim(f->>'question') <> '' AND btrim(f->>'id') <> '';
     RETURN NEW;
