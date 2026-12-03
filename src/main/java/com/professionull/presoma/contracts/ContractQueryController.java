@@ -14,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -38,6 +39,29 @@ public class ContractQueryController {
         this.auth = auth;
         this.db = db;
         this.json = json;
+    }
+
+    public record TitleChange(String title) {}
+    public record UpdatedTitle(UUID contractId, String title) {}
+
+    @PatchMapping("/api/v1/contracts/{contractId}")
+    public ResponseEntity<Envelope<UpdatedTitle>> rename(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable("contractId") UUID contractId, @RequestBody TitleChange request) {
+        UUID userId = auth.currentMember(authorization).id();
+        String title = request.title() == null ? "" : request.title().strip();
+        if (title.isBlank() || title.length() > 255 || title.chars().anyMatch(Character::isISOControl)) {
+            return error(HttpStatus.BAD_REQUEST, "INVALID_INPUT", "계약서 제목을 확인해 주세요.");
+        }
+        int changed = db.sql("""
+                UPDATE contracts SET registration_title = COALESCE(registration_title, title, ''),
+                       title = :title, updated_at = now()
+                WHERE id = :id AND user_id = :userId AND deleted_at IS NULL AND status IN ('ACTIVE', 'PRIVATE')
+                """).param("title", title).param("id", contractId).param("userId", userId).update();
+        if (changed == 0) {
+            return error(HttpStatus.NOT_FOUND, "CONTRACT_NOT_FOUND", "계약서를 찾을 수 없어요.");
+        }
+        return ResponseEntity.ok(Envelope.ok(new UpdatedTitle(contractId, title)));
     }
 
     @GetMapping("/api/contracts")
