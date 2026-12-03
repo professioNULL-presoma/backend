@@ -3,6 +3,7 @@ package com.professionull.presoma.contracts;
 import com.professionull.presoma.contracts.ContractUploadController.Receipt;
 import com.professionull.presoma.contracts.ContractUploadController.RegisterRequest;
 import com.professionull.presoma.contracts.ContractUploadController.Registration;
+import com.professionull.presoma.contracts.ContractUploadController.RetakeRequest;
 import com.professionull.presoma.contracts.ContractUploadController.UploadGrant;
 import com.professionull.presoma.contracts.ContractUploadController.UploadRequest;
 import com.professionull.presoma.contracts.ContractUploadController.UploadedFile;
@@ -17,6 +18,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.context.annotation.Profile;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +30,7 @@ class ContractUploadService {
     static final String PDF = "application/pdf";
     static final String JPEG = "image/jpeg";
     static final String PNG = "image/png";
+    private static final Set<String> IN_PROGRESS = Set.of("UPLOADED", "OCR_PROCESSING", "EXTRACTING", "REVIEWING");
     private static final String CONTRACT_PROCESSING = "CONTRACT_PROCESSING";
     private static final Map<String, Set<String>> EXTENSIONS = Map.of(
             PDF, Set.of("pdf"), JPEG, Set.of("jpg", "jpeg"), PNG, Set.of("png"));
@@ -87,8 +90,34 @@ class ContractUploadService {
         if (title.length() > 255 || title.chars().anyMatch(Character::isISOControl)) {
             throw UploadException.invalid("title", "계약서 제목을 확인해 주세요.");
         }
-        List<UploadedFile> files = orderedFiles(request.files());
-        Set<UUID> consentIds = consentIds(request.consentDocumentIds());
+        return registerAttempt(userId, title, null, null, request.files(), request.consentDocumentIds());
+    }
+
+    @Transactional
+    public Receipt retake(UUID userId, UUID contractId, RetakeRequest request) {
+        if (request.previousAttemptId() == null) {
+            throw UploadException.invalid("previousAttemptId", "이전 분석 시도 ID를 확인해 주세요.");
+        }
+        // Serialize retakes for the same contract, including requests with different upload IDs.
+        RetakeTarget target = db.sql("""
+                SELECT c.id, c.processing_status, r.id IS NOT NULL AS has_result
+                """ + PublishedResult.FROM_CONTRACT + """
+                WHERE c.id = :contractId AND c.user_id = :userId
+                  AND c.deleted_at IS NULL AND c.status IN ('ACTIVE', 'PRIVATE')
+                FOR UPDATE OF c
+                """).param("contractId", contractId).param("userId", userId)
+                .query((row, index) -> new RetakeTarget(row.getObject("id", UUID.class),
+                        row.getString("processing_status"), row.getBoolean("has_result")))
+                .optional().orElseThrow(() -> new UploadException(
+                        HttpStatus.NOT_FOUND, "CONTRACT_NOT_FOUND", "계약서를 찾을 수 없어요."));
+        return registerAttempt(userId, null, target, request.previousAttemptId(),
+                request.files(), request.consentDocumentIds());
+    }
+
+    private Receipt registerAttempt(UUID userId, String title, RetakeTarget target, UUID previousAttemptId,
+                                    List<UploadedFile> inputFiles, List<UUID> inputConsents) {
+        List<UploadedFile> files = orderedFiles(inputFiles);
+        Set<UUID> consentIds = consentIds(inputConsents);
         List<UUID> ids = files.stream().map(UploadedFile::uploadId).toList();
         Map<UUID, IssuedUpload> byId = lockUploads(userId, ids);
         List<IssuedUpload> issued = files.stream().map(file -> {
@@ -100,7 +129,10 @@ class ContractUploadService {
         }).toList();
 
         if (issued.stream().anyMatch(upload -> upload.status().equals("CONSUMED"))) {
-            return replay(userId, ids, title, consentIds);
+            return replay(userId, ids, title, target, previousAttemptId, consentIds);
+        }
+        if (target != null) {
+            validateRetake(target, previousAttemptId);
         }
         UUID processingConsent = validateConsent(consentIds);
         if (issued.stream().anyMatch(upload -> !processingConsent.equals(upload.consentId()))) {
@@ -117,26 +149,61 @@ class ContractUploadService {
             storage.verify(upload.bucket(), upload.objectKey(), upload.fileType(), upload.fileSizeBytes());
         }
 
-        UUID contractId = db.sql("""
+        UUID contractId = target == null ? db.sql("""
                 INSERT INTO contracts (user_id, title) VALUES (:userId, :title) RETURNING id
-                """).param("userId", userId).param("title", title).query(UUID.class).single();
+                """).param("userId", userId).param("title", title).query(UUID.class).single() : target.id();
         UUID attemptId = db.sql("""
-                INSERT INTO ocr_results (contract_id, attempt_no) VALUES (:contractId, 1) RETURNING id
-                """).param("contractId", contractId).query(UUID.class).single();
+                INSERT INTO ocr_results (contract_id, attempt_no, parent_ocr_result_id)
+                SELECT :contractId, COALESCE(MAX(attempt_no), 0) + 1, :previousAttemptId
+                FROM ocr_results WHERE contract_id = :contractId
+                RETURNING id
+                """).param("contractId", contractId).param("previousAttemptId", previousAttemptId)
+                .query(UUID.class).single();
 
         for (int index = 0; index < issued.size(); index++) {
             insertFile(contractId, attemptId, issued.get(index), index + 1);
         }
         for (UUID consentId : consentIds) {
             db.sql("""
-                    INSERT INTO user_consents (user_id, consent_document_id, contract_id, consent_status, agreed_at)
-                    VALUES (:userId, :consentId, :contractId, 'AGREED', CURRENT_TIMESTAMP)
-                    """).param("userId", userId).param("consentId", consentId).param("contractId", contractId).update();
+                    INSERT INTO user_consents
+                        (user_id, consent_document_id, contract_id, ocr_result_id, consent_status, agreed_at)
+                    VALUES (:userId, :consentId, :contractId, :attemptId, 'AGREED', CURRENT_TIMESTAMP)
+                    """).param("userId", userId).param("consentId", consentId).param("contractId", contractId)
+                    .param("attemptId", attemptId).update();
         }
         db.sql("""
                 UPDATE uploads SET status = 'CONSUMED', updated_at = CURRENT_TIMESTAMP WHERE id IN (:ids)
                 """).param("ids", ids).update();
-        return new Receipt(new Registration(contractId, attemptId, "UPLOADED", false), false);
+        if (target != null) {
+            db.sql("""
+                    UPDATE ocr_results SET superseded_analysis_status = :status
+                    WHERE id = :previousAttemptId AND contract_id = :contractId
+                    """).param("status", target.status()).param("previousAttemptId", previousAttemptId)
+                    .param("contractId", contractId).update();
+            db.sql("""
+                    UPDATE contracts SET processing_status = 'UPLOADED', updated_at = CURRENT_TIMESTAMP
+                    WHERE id = :contractId
+                    """).param("contractId", contractId).update();
+        }
+        return new Receipt(new Registration(contractId, attemptId, "UPLOADED",
+                target != null && target.hasResult()), false);
+    }
+
+    private void validateRetake(RetakeTarget target, UUID previousAttemptId) {
+        if (IN_PROGRESS.contains(target.status())) {
+            throw UploadException.conflict("ANALYSIS_IN_PROGRESS", "이미 계약서를 분석하고 있어요.");
+        }
+        if (!"RETAKE_REQUIRED".equals(target.status()) && !"FAILED".equals(target.status())) {
+            throw UploadException.conflict("RETAKE_NOT_ALLOWED", "다시 올릴 수 있는 분석 상태가 아니에요.");
+        }
+        var latestAttempt = db.sql("""
+                SELECT id FROM ocr_results
+                WHERE contract_id = :contractId AND status = 'ACTIVE' AND deleted_at IS NULL
+                ORDER BY attempt_no DESC LIMIT 1
+                """).param("contractId", target.id()).query(UUID.class).optional();
+        if (latestAttempt.filter(previousAttemptId::equals).isEmpty()) {
+            throw UploadException.conflict("ANALYSIS_ATTEMPT_CHANGED", "최신 분석 상태를 확인한 뒤 다시 올려 주세요.");
+        }
     }
 
     private Map<UUID, IssuedUpload> lockUploads(UUID userId, List<UUID> ids) {
@@ -166,15 +233,25 @@ class ContractUploadService {
                 .param("size", upload.fileSizeBytes()).param("position", order).update();
     }
 
-    private Receipt replay(UUID userId, List<UUID> ids, String title, Set<UUID> consentIds) {
+    private Receipt replay(UUID userId, List<UUID> ids, String title, RetakeTarget target,
+                           UUID previousAttemptId, Set<UUID> consentIds) {
+        UUID targetId = target == null ? null : target.id();
         Registration prior = db.sql("""
-                SELECT c.id, f.ocr_result_id, c.processing_status
-                FROM contract_files f JOIN contracts c ON c.id = f.contract_id
-                WHERE f.upload_id = :uploadId AND c.user_id = :userId AND COALESCE(c.title, '') = :title
-                  AND c.status <> 'DELETED' AND c.deleted_at IS NULL
+                SELECT c.id, f.ocr_result_id, COALESCE(o.superseded_analysis_status, c.processing_status) AS processing_status,
+                       r.id IS NOT NULL AS has_result
+                """ + PublishedResult.FROM_CONTRACT + """
+                JOIN contract_files f ON c.id = f.contract_id
+                JOIN ocr_results o ON o.contract_id = c.id AND o.id = f.ocr_result_id
+                WHERE f.upload_id = :uploadId AND c.user_id = :userId
+                  AND c.status IN ('ACTIVE', 'PRIVATE') AND c.deleted_at IS NULL
+                  AND o.parent_ocr_result_id IS NOT DISTINCT FROM CAST(:previousAttemptId AS uuid)
+                  AND (CASE WHEN CAST(:targetId AS uuid) IS NULL
+                            THEN COALESCE(c.title, '') = :title ELSE c.id = :targetId END)
                 """).param("uploadId", ids.getFirst()).param("userId", userId).param("title", title)
+                .param("targetId", targetId).param("previousAttemptId", previousAttemptId)
                 .query((row, index) -> new Registration(row.getObject("id", UUID.class),
-                        row.getObject("ocr_result_id", UUID.class), row.getString("processing_status"), false))
+                        row.getObject("ocr_result_id", UUID.class), row.getString("processing_status"),
+                        row.getBoolean("has_result")))
                 .optional().orElseThrow(ContractUploadService::alreadyUsed);
         List<UUID> priorIds = db.sql("""
                 SELECT upload_id FROM contract_files WHERE ocr_result_id = :attemptId ORDER BY upload_order
@@ -182,7 +259,9 @@ class ContractUploadService {
         Set<UUID> priorConsents = db.sql("""
                 SELECT consent_document_id FROM user_consents
                 WHERE contract_id = :contractId AND consent_status = 'AGREED' AND deleted_at IS NULL
-                """).param("contractId", prior.contractId()).query(UUID.class).set();
+                  AND (ocr_result_id = :attemptId OR (ocr_result_id IS NULL AND :initial))
+                """).param("contractId", prior.contractId()).param("attemptId", prior.analysisAttemptId())
+                .param("initial", target == null).query(UUID.class).set();
         if (!ids.equals(priorIds) || !consentIds.equals(priorConsents)) {
             throw alreadyUsed();
         }
@@ -236,6 +315,8 @@ class ContractUploadService {
     private static UploadException alreadyUsed() {
         return UploadException.conflict("UPLOAD_ALREADY_USED", "이미 등록에 사용한 업로드예요.");
     }
+
+    private record RetakeTarget(UUID id, String status, boolean hasResult) {}
 
     private record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
                                 String objectKey, String objectUrl, String displayName, String fileType,

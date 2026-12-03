@@ -14,12 +14,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestController
 @Profile("postgres")
@@ -31,6 +33,20 @@ public class ContractUploadController {
     ContractUploadController(AuthService auth, ContractUploadService uploads) {
         this.auth = auth;
         this.uploads = uploads;
+    }
+
+    @PostMapping("/contracts/{contractId}/analyses")
+    public ResponseEntity<Registration> retake(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable("contractId") UUID contractId,
+            @RequestBody RetakeRequest request) {
+        Registration receipt = uploads.retake(memberId(authorization), contractId, request).registration();
+        return ResponseEntity.accepted().body(receipt);
+    }
+
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    ResponseEntity<?> invalidContractId() {
+        return error(UploadException.invalid("contractId", "계약서 ID를 확인해 주세요."));
     }
 
     @PostMapping("/uploads")
@@ -89,6 +105,7 @@ public class ContractUploadController {
     public record UploadGrant(UUID uploadId, String uploadUrl, String objectUrl, Map<String, String> headers,
                               long expiresIn) {}
     public record RegisterRequest(String title, List<UploadedFile> files, List<UUID> consentDocumentIds) {}
+    public record RetakeRequest(UUID previousAttemptId, List<UploadedFile> files, List<UUID> consentDocumentIds) {}
     public record UploadedFile(UUID uploadId, String objectUrl, Integer uploadOrder) {}
     public record Registration(UUID contractId, UUID analysisAttemptId, String analysisStatus, boolean hasResult) {}
     record Receipt(Registration registration, boolean replayed) {}
