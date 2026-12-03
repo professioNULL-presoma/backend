@@ -47,7 +47,10 @@ final class JwtAccessTokens {
     }
 
     UUID requireUserId(String authorization) {
-        if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
+        if (authorization == null || authorization.isBlank()) {
+            throw AuthException.missingToken();
+        }
+        if (!authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             throw AuthException.invalidToken();
         }
         checkConfiguration();

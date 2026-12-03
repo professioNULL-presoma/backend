@@ -1,37 +1,26 @@
 package com.professionull.presoma.auth;
 
+import com.professionull.presoma.api.ApiException;
+import com.professionull.presoma.api.Envelope.Detail;
+import java.util.List;
 import org.springframework.http.HttpStatus;
 
-public final class AuthException extends RuntimeException {
-    private final HttpStatus status;
-    private final String code;
-    private final boolean tokenExpired;
-
+public final class AuthException extends ApiException {
     AuthException(HttpStatus status, String code, String message) {
-        this(status, code, message, false);
+        super(status, code, message);
     }
 
-    private AuthException(HttpStatus status, String code, String message, boolean tokenExpired) {
-        super(message);
-        this.status = status;
-        this.code = code;
-        this.tokenExpired = tokenExpired;
+    private AuthException(String field) {
+        super(HttpStatus.BAD_REQUEST, "INVALID_INPUT", "입력값을 확인해 주세요.",
+                List.of(new Detail(field, "입력값을 확인해 주세요.")));
     }
 
-    public HttpStatus status() {
-        return status;
+    static AuthException invalidInput(String field) {
+        return new AuthException(field);
     }
 
-    public String code() {
-        return code;
-    }
-
-    public boolean isTokenExpired() {
-        return tokenExpired;
-    }
-
-    static AuthException invalidInput() {
-        return new AuthException(HttpStatus.BAD_REQUEST, "INVALID_INPUT", "입력값을 확인해 주세요.");
+    static AuthException missingToken() {
+        return new AuthException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED", "로그인해 주세요.");
     }
 
     static AuthException invalidCredentials() {
@@ -39,10 +28,10 @@ public final class AuthException extends RuntimeException {
     }
 
     static AuthException invalidToken() {
-        return new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_ACCESS_TOKEN", "다시 로그인해 주세요.");
+        return new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_TOKEN", "다시 로그인해 주세요.");
     }
 
     static AuthException expiredToken() {
-        return new AuthException(HttpStatus.UNAUTHORIZED, "INVALID_ACCESS_TOKEN", "다시 로그인해 주세요.", true);
+        return new AuthException(HttpStatus.UNAUTHORIZED, "TOKEN_EXPIRED", "다시 로그인해 주세요.");
     }
 }
