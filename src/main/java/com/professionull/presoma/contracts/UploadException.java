@@ -1,22 +1,17 @@
 package com.professionull.presoma.contracts;
 
+import com.professionull.presoma.api.ApiException;
+import com.professionull.presoma.api.Envelope.Detail;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 
-final class UploadException extends RuntimeException {
-    private final HttpStatus status;
-    private final String code;
-    private final List<Detail> details;
-
+final class UploadException extends ApiException {
     UploadException(HttpStatus status, String code, String message) {
-        this(status, code, message, List.of());
+        super(status, code, message);
     }
 
     private UploadException(HttpStatus status, String code, String message, List<Detail> details) {
-        super(message);
-        this.status = status;
-        this.code = code;
-        this.details = details;
+        super(status, code, message, details);
     }
 
     static UploadException invalid(String field, String message) {
@@ -62,9 +57,4 @@ final class UploadException extends RuntimeException {
                 "지금은 계약서를 접수할 수 없어요. 잠시 후 다시 시도해 주세요.");
     }
 
-    HttpStatus status() { return status; }
-    String code() { return code; }
-    List<Detail> details() { return details; }
-
-    record Detail(String field, String reason) {}
 }
