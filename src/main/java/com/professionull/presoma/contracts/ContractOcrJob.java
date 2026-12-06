@@ -1,11 +1,13 @@
 package com.professionull.presoma.contracts;
 
+import com.professionull.presoma.contracts.FastApiClient.Failure;
 import com.professionull.presoma.contracts.ContractUploadService.OcrRequested;
 import java.util.UUID;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -19,9 +21,10 @@ final class ContractOcrJob {
     private final Executor executor;
     private final FastApiOcrClient client;
     private final String bucket;
+    private final ApplicationEventPublisher events;
 
     ContractOcrJob(JdbcClient db, PlatformTransactionManager transactions, Executor executor,
-                   FastApiOcrClient client, String bucket) {
+                   FastApiOcrClient client, String bucket, ApplicationEventPublisher events) {
         this.db = db;
         this.transaction = new TransactionTemplate(transactions);
         // Queue rejection is handled on the registration thread after the intake transaction committed.
@@ -29,6 +32,7 @@ final class ContractOcrJob {
         this.executor = executor;
         this.client = client;
         this.bucket = bucket;
+        this.events = events;
     }
 
     @TransactionalEventListener
@@ -62,12 +66,12 @@ final class ContractOcrJob {
                       AND f.upload_order = 1 AND f.status = 'ACTIVE' AND f.deleted_at IS NULL
                     """).param("contractId", request.contractId()).param("attemptId", request.attemptId())
                     .query((row, index) -> new Source(row.getString("object_key"), row.getString("storage_bucket")))
-                    .optional().orElseThrow(() -> new FastApiOcrClient.Failure("OCR_FILE_MISSING"));
+                    .optional().orElseThrow(() -> new Failure("OCR_FILE_MISSING"));
             if (!bucket.equals(source.bucket())) {
-                throw new FastApiOcrClient.Failure("OCR_BUCKET_MISMATCH");
+                throw new Failure("OCR_BUCKET_MISMATCH");
             }
             finish(request, "PROCESSING", client.readWithRetry(source.key()), null);
-        } catch (FastApiOcrClient.Failure exception) {
+        } catch (Failure exception) {
             fail(request, "PROCESSING", exception.getMessage());
         } catch (RuntimeException exception) {
             fail(request, "PROCESSING", "OCR_INTERNAL_ERROR");
@@ -76,7 +80,7 @@ final class ContractOcrJob {
 
     private boolean claim(OcrRequested request) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
-            if (!lockCurrent(request, "UPLOADED")) {
+            if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), "UPLOADED")) {
                 return false;
             }
             int claimed = db.sql("""
@@ -85,7 +89,7 @@ final class ContractOcrJob {
                     WHERE id = :id AND processing_status = 'PENDING'
                     """).param("id", request.attemptId()).update();
             if (claimed == 1) {
-                updateContract(request, "OCR_PROCESSING");
+                ContractAnalysisState.updateContract(db, request.contractId(), "OCR_PROCESSING");
             }
             return claimed == 1;
         }));
@@ -108,7 +112,7 @@ final class ContractOcrJob {
         String contractStatus = failed ? "FAILED" : retake ? "RETAKE_REQUIRED" : "EXTRACTING";
         String expectedContract = "PENDING".equals(expected) ? "UPLOADED" : "OCR_PROCESSING";
         transaction.executeWithoutResult(status -> {
-            if (!lockCurrent(request, expectedContract)) {
+            if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), expectedContract)) {
                 return;
             }
             int updated = db.sql("""
@@ -121,32 +125,15 @@ final class ContractOcrJob {
                     .param("retake", failed ? "[]" : result.retakePages().toString()).param("error", error)
                     .param("id", request.attemptId()).param("expected", expected).update();
             if (updated == 1) {
-                updateContract(request, contractStatus);
+                ContractAnalysisState.updateContract(db, request.contractId(), contractStatus);
+                if (!failed && !retake) {
+                    events.publishEvent(new OcrCompleted(request.contractId(), request.attemptId()));
+                }
             }
         });
     }
 
-    private boolean lockCurrent(OcrRequested request, String expectedContract) {
-        // Retakes also lock the contract first. Read the latest attempt only after acquiring that lock.
-        boolean currentStatus = db.sql("""
-                SELECT processing_status FROM contracts
-                WHERE id = :id AND deleted_at IS NULL AND status IN ('ACTIVE', 'PRIVATE')
-                FOR UPDATE
-                """).param("id", request.contractId()).query(String.class).optional()
-                .filter(expectedContract::equals).isPresent();
-        return currentStatus && db.sql("""
-                SELECT id FROM ocr_results
-                WHERE contract_id = :id AND deleted_at IS NULL AND status = 'ACTIVE'
-                ORDER BY attempt_no DESC LIMIT 1
-                """).param("id", request.contractId()).query(UUID.class).optional()
-                .filter(request.attemptId()::equals).isPresent();
-    }
-
-    private void updateContract(OcrRequested request, String status) {
-        db.sql("""
-                UPDATE contracts SET processing_status = :status, updated_at = CURRENT_TIMESTAMP WHERE id = :id
-                """).param("status", status).param("id", request.contractId()).update();
-    }
+    record OcrCompleted(UUID contractId, UUID attemptId) {}
 
     private record Source(String key, String bucket) {}
 }

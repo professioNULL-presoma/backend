@@ -1,39 +1,18 @@
 package com.professionull.presoma.contracts;
 
-import java.net.SocketTimeoutException;
-import java.net.URI;
+import com.professionull.presoma.contracts.FastApiClient.Failure;
 import java.time.Duration;
 import java.util.ArrayList;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 final class FastApiOcrClient {
-    private final RestClient http;
-    private final URI endpoint;
-    private final ObjectMapper json;
+    private final FastApiClient http;
 
     FastApiOcrClient(String baseUrl, Duration connectTimeout, Duration readTimeout, ObjectMapper json) {
-        URI base = URI.create(baseUrl);
-        if ((!"http".equals(base.getScheme()) && !"https".equals(base.getScheme()))
-                || base.getHost() == null || base.getUserInfo() != null
-                || base.getQuery() != null || base.getFragment() != null) {
-            throw new IllegalArgumentException("OCR_BASE_URL must be an HTTP(S) base URL");
-        }
-        if (connectTimeout.toMillis() <= 0 || readTimeout.toMillis() <= 0) {
-            throw new IllegalArgumentException("OCR timeouts must be at least one millisecond");
-        }
-        var requests = new SimpleClientHttpRequestFactory();
-        requests.setConnectTimeout(connectTimeout);
-        requests.setReadTimeout(readTimeout);
-        this.http = RestClient.builder().requestFactory(requests).build();
-        this.endpoint = URI.create(baseUrl.replaceFirst("/+$", "") + "/ocr");
-        this.json = json;
+        this.http = new FastApiClient(baseUrl, "/ocr", "OCR", connectTimeout, readTimeout, json);
     }
 
     Result readWithRetry(String objectKey) {
@@ -50,33 +29,7 @@ final class FastApiOcrClient {
     Result read(String objectKey) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("s3_key", objectKey);
-        String body;
-        try {
-            body = http.post().uri(endpoint)
-                    .contentType(MediaType.MULTIPART_FORM_DATA)
-                    .accept(MediaType.APPLICATION_JSON)
-                    .body(form)
-                    .retrieve()
-                    .onStatus(status -> status.value() != 200, (request, response) -> {
-                        throw new Failure("OCR_HTTP_" + response.getStatusCode().value());
-                    })
-                    .body(String.class);
-        } catch (RestClientException exception) {
-            for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
-                if (cause instanceof SocketTimeoutException) {
-                    throw new Failure("OCR_TIMEOUT");
-                }
-            }
-            throw new Failure("OCR_UNAVAILABLE");
-        }
-        try {
-            if (body == null) {
-                throw new Failure("OCR_INVALID_RESPONSE");
-            }
-            return parse(json.readTree(body));
-        } catch (JacksonException exception) {
-            throw new Failure("OCR_INVALID_RESPONSE");
-        }
+        return parse(http.post(MediaType.MULTIPART_FORM_DATA, form));
     }
 
     private static Result parse(JsonNode response) {
@@ -134,9 +87,4 @@ final class FastApiOcrClient {
 
     record Result(JsonNode pages, JsonNode retakePages) {}
 
-    static final class Failure extends RuntimeException {
-        Failure(String code) {
-            super(code);
-        }
-    }
 }
