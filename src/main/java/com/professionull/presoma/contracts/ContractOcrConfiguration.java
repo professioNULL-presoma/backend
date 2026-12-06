@@ -4,6 +4,7 @@ import java.time.Duration;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
@@ -18,18 +19,29 @@ import tools.jackson.databind.ObjectMapper;
 class ContractOcrConfiguration {
     @Bean(defaultCandidate = false)
     ThreadPoolTaskExecutor contractOcrExecutor() {
+        return executor("contract-ocr-", 250, 1);
+    }
+
+    @Bean(defaultCandidate = false)
+    @ConditionalOnProperty(name = "EXTRACT_ENABLED", havingValue = "true")
+    ThreadPoolTaskExecutor contractExtractExecutor() {
+        return executor("contract-extract-", 110, 2);
+    }
+
+    private static ThreadPoolTaskExecutor executor(String prefix, int awaitTerminationSeconds, int workers) {
         var executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(1);
-        executor.setMaxPoolSize(1);
+        executor.setCorePoolSize(workers);
+        executor.setMaxPoolSize(workers);
         executor.setQueueCapacity(16);
-        executor.setThreadNamePrefix("contract-ocr-");
-        executor.setAwaitTerminationSeconds(250);
+        executor.setThreadNamePrefix(prefix);
+        executor.setAwaitTerminationSeconds(awaitTerminationSeconds);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         return executor;
     }
 
     @Bean
     ContractOcrJob contractOcrJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
+                                  ApplicationEventPublisher events,
                                   @Qualifier("contractOcrExecutor") ThreadPoolTaskExecutor executor,
                                   @Value("${OCR_BASE_URL:}") String baseUrl,
                                   @Value("${OCR_S3_BUCKET:${UPLOAD_S3_BUCKET:}}") String bucket,
@@ -39,6 +51,17 @@ class ContractOcrConfiguration {
             throw new IllegalArgumentException("OCR_S3_BUCKET or UPLOAD_S3_BUCKET is required for OCR");
         }
         var client = new FastApiOcrClient(baseUrl, Duration.parse(connectTimeout), Duration.parse(readTimeout), json);
-        return new ContractOcrJob(db, transactions, executor, client, bucket);
+        return new ContractOcrJob(db, transactions, executor, client, bucket, events);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "EXTRACT_ENABLED", havingValue = "true")
+    ContractExtractJob contractExtractJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
+                                          @Qualifier("contractExtractExecutor") ThreadPoolTaskExecutor executor,
+                                          @Value("${OCR_BASE_URL:}") String baseUrl,
+                                          @Value("${OCR_CONNECT_TIMEOUT:PT3S}") String connectTimeout,
+                                          @Value("${EXTRACT_READ_TIMEOUT:PT105S}") String readTimeout) {
+        var client = new FastApiExtractClient(baseUrl, Duration.parse(connectTimeout), Duration.parse(readTimeout), json);
+        return new ContractExtractJob(db, transactions, executor, client);
     }
 }
