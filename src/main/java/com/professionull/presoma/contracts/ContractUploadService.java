@@ -246,7 +246,7 @@ class ContractUploadService {
                   AND c.status IN ('ACTIVE', 'PRIVATE') AND c.deleted_at IS NULL
                   AND o.parent_ocr_result_id IS NOT DISTINCT FROM CAST(:previousAttemptId AS uuid)
                   AND (CASE WHEN CAST(:targetId AS uuid) IS NULL
-                            THEN COALESCE(c.title, '') = :title ELSE c.id = :targetId END)
+                            THEN COALESCE(c.registration_title, c.title, '') = :title ELSE c.id = :targetId END)
                 """).param("uploadId", ids.getFirst()).param("userId", userId).param("title", title)
                 .param("targetId", targetId).param("previousAttemptId", previousAttemptId)
                 .query((row, index) -> new Registration(row.getObject("id", UUID.class),
