@@ -209,11 +209,11 @@ public class ContractQueryController {
         UUID userId = auth.currentMember(authorization).id();
         return db.sql("""
                 SELECT c.processing_status, c.created_at, c.updated_at, r.id IS NOT NULL AS has_result,
-                       r.completed_at AS analyzed_at, o.id AS attempt_id, o.processing_status AS ocr_status,
+                       r.completed_at AS analyzed_at, o.id AS attempt_id, o.processing_status AS ocr_status, o.error_code,
                        CASE WHEN c.processing_status = 'RETAKE_REQUIRED' THEN o.retake_pages END AS retake_pages
                 """ + PUBLISHED_RESULT + """
                 LEFT JOIN LATERAL (
-                    SELECT id, processing_status, retake_pages FROM ocr_results
+                    SELECT id, processing_status, retake_pages, error_code FROM ocr_results
                     WHERE contract_id = c.id AND status = 'ACTIVE' AND deleted_at IS NULL
                     ORDER BY attempt_no DESC LIMIT 1
                 ) o ON true
@@ -228,7 +228,7 @@ public class ContractQueryController {
                             row.getBoolean("has_result"), row.getObject("created_at", OffsetDateTime.class),
                             row.getObject("updated_at", OffsetDateTime.class),
                             row.getObject("analyzed_at", OffsetDateTime.class),
-                            failureFor(status, row.getString("ocr_status")),
+                            failureFor(status, row.getString("ocr_status"), row.getString("error_code")),
                             pages == null ? json.createArrayNode() : json.readTree(pages));
                 }).optional()
                 .map(status -> ResponseEntity.ok(Envelope.ok(status)))
@@ -276,11 +276,14 @@ public class ContractQueryController {
         return ResponseEntity.status(status).body(Envelope.failure(code, message, List.of()));
     }
 
-    private static AnalysisFailure failureFor(String analysisStatus, String ocrStatus) {
+    private static AnalysisFailure failureFor(String analysisStatus, String ocrStatus, String ocrError) {
         if (!"FAILED".equals(analysisStatus)) {
             return null;
         }
         if ("FAILED".equals(ocrStatus)) {
+            if ("OCR_MULTIPLE_FILES_UNSUPPORTED".equals(ocrError)) {
+                return new AnalysisFailure("OCR_FAILED", "여러 장은 PDF 한 파일로 합쳐서 다시 올려 주세요.");
+            }
             return new AnalysisFailure("OCR_FAILED", "계약서 내용을 읽지 못했어요. 선명한 파일로 다시 시도해 주세요.");
         }
         return new AnalysisFailure("ANALYSIS_FAILED", "계약서를 분석하지 못했어요. 다시 시도해 주세요.");

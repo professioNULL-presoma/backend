@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -37,10 +38,12 @@ class ContractUploadService {
 
     private final JdbcClient db;
     private final UploadStorage storage;
+    private final ApplicationEventPublisher events;
 
-    ContractUploadService(JdbcClient db, UploadStorage storage) {
+    ContractUploadService(JdbcClient db, UploadStorage storage, ApplicationEventPublisher events) {
         this.db = db;
         this.storage = storage;
+        this.events = events;
     }
 
     @Transactional
@@ -185,6 +188,7 @@ class ContractUploadService {
                     WHERE id = :contractId
                     """).param("contractId", contractId).update();
         }
+        events.publishEvent(new OcrRequested(contractId, attemptId, issued.size()));
         return new Receipt(new Registration(contractId, attemptId, "UPLOADED",
                 target != null && target.hasResult()), false);
     }
@@ -317,6 +321,8 @@ class ContractUploadService {
     }
 
     private record RetakeTarget(UUID id, String status, boolean hasResult) {}
+
+    record OcrRequested(UUID contractId, UUID attemptId, int fileCount) {}
 
     private record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
                                 String objectKey, String objectUrl, String displayName, String fileType,
