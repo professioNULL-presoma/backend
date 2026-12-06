@@ -72,7 +72,7 @@ class ContractUploadService {
         validateConsent(Set.of(request.consentDocumentId()));
 
         UUID id = UUID.randomUUID();
-        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes());
+        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes(), request.checksumSha256());
         db.sql("""
                 INSERT INTO uploads (id, user_id, consent_document_id, agreed_at, object_key, display_name,
                                      file_type, file_size_bytes, expires_at, storage_bucket, object_url)
@@ -83,7 +83,7 @@ class ContractUploadService {
                 .param("key", signed.objectKey()).param("name", name).param("fileType", request.fileType())
                 .param("fileSize", request.fileSizeBytes()).param("expiresAt", signed.expiresAt())
                 .param("bucket", signed.bucket()).param("objectUrl", signed.objectUrl()).update();
-        return new UploadGrant(id, signed.uploadUrl(), signed.objectUrl(), signed.headers(),
+        return new UploadGrant(id, signed.uploadUrl(), signed.objectUrl(), signed.fields(),
                 UploadStorage.GRANT_DURATION.toSeconds());
     }
 
@@ -252,7 +252,7 @@ class ContractUploadService {
                   AND c.status IN ('ACTIVE', 'PRIVATE') AND c.deleted_at IS NULL
                   AND o.parent_ocr_result_id IS NOT DISTINCT FROM CAST(:previousAttemptId AS uuid)
                   AND (CASE WHEN CAST(:targetId AS uuid) IS NULL
-                            THEN COALESCE(c.title, '') = :title ELSE c.id = :targetId END)
+                            THEN COALESCE(c.registration_title, c.title, '') = :title ELSE c.id = :targetId END)
                 """).param("uploadId", ids.getFirst()).param("userId", userId).param("title", title)
                 .param("targetId", targetId).param("previousAttemptId", previousAttemptId)
                 .query((row, index) -> new Registration(row.getObject("id", UUID.class),

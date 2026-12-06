@@ -80,8 +80,8 @@ public class ContractUploadController {
     }
 
     public record UploadRequest(String displayName, String fileType, Long fileSizeBytes,
-                                UUID consentDocumentId, Boolean agreed) {}
-    public record UploadGrant(UUID uploadId, String uploadUrl, String objectUrl, Map<String, String> headers,
+                                UUID consentDocumentId, Boolean agreed, String checksumSha256) {}
+    public record UploadGrant(UUID uploadId, String uploadUrl, String objectUrl, Map<String, String> fields,
                               long expiresIn) {}
     public record RegisterRequest(String title, List<UploadedFile> files, List<UUID> consentDocumentIds) {}
     public record RetakeRequest(UUID previousAttemptId, List<UploadedFile> files, List<UUID> consentDocumentIds) {}
