@@ -188,9 +188,7 @@ class ContractUploadService {
                     WHERE id = :contractId
                     """).param("contractId", contractId).update();
         }
-        if (issued.size() == 1 && PDF.equals(issued.getFirst().fileType())) {
-            events.publishEvent(new OcrRequested(contractId, attemptId));
-        }
+        events.publishEvent(new OcrRequested(contractId, attemptId, issued.size()));
         return new Receipt(new Registration(contractId, attemptId, "UPLOADED",
                 target != null && target.hasResult()), false);
     }
@@ -324,7 +322,7 @@ class ContractUploadService {
 
     private record RetakeTarget(UUID id, String status, boolean hasResult) {}
 
-    record OcrRequested(UUID contractId, UUID attemptId) {}
+    record OcrRequested(UUID contractId, UUID attemptId, int fileCount) {}
 
     private record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
                                 String objectKey, String objectUrl, String displayName, String fileType,

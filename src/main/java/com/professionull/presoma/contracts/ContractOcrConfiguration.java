@@ -19,11 +19,11 @@ class ContractOcrConfiguration {
     @Bean(defaultCandidate = false)
     ThreadPoolTaskExecutor contractOcrExecutor() {
         var executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(2);
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
         executor.setQueueCapacity(16);
         executor.setThreadNamePrefix("contract-ocr-");
-        executor.setAwaitTerminationSeconds(35);
+        executor.setAwaitTerminationSeconds(250);
         executor.setWaitForTasksToCompleteOnShutdown(true);
         return executor;
     }
@@ -34,7 +34,7 @@ class ContractOcrConfiguration {
                                   @Value("${OCR_BASE_URL:}") String baseUrl,
                                   @Value("${OCR_S3_BUCKET:${UPLOAD_S3_BUCKET:}}") String bucket,
                                   @Value("${OCR_CONNECT_TIMEOUT:PT3S}") String connectTimeout,
-                                  @Value("${OCR_READ_TIMEOUT:PT30S}") String readTimeout) {
+                                  @Value("${OCR_READ_TIMEOUT:PT120S}") String readTimeout) {
         if (bucket.isBlank()) {
             throw new IllegalArgumentException("OCR_S3_BUCKET or UPLOAD_S3_BUCKET is required for OCR");
         }

@@ -36,6 +36,17 @@ final class FastApiOcrClient {
         this.json = json;
     }
 
+    Result readWithRetry(String objectKey) {
+        try {
+            return read(objectKey);
+        } catch (Failure failure) {
+            if (!"OCR_HTTP_502".equals(failure.getMessage()) && !"OCR_HTTP_504".equals(failure.getMessage())) {
+                throw failure;
+            }
+            return read(objectKey);
+        }
+    }
+
     Result read(String objectKey) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("s3_key", objectKey);

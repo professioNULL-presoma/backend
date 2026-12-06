@@ -6,6 +6,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -71,6 +72,55 @@ class FastApiOcrClientTest {
         respond(502, "{\"detail\":\"internal storage error\"}");
         assertThatThrownBy(() -> client.read("incoming/fixture"))
                 .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_502");
+    }
+
+    @Test
+    void retriesOneTemporaryGatewayFailure() {
+        var calls = new AtomicInteger();
+        server.createContext("/ocr", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                if (calls.incrementAndGet() == 1) {
+                    exchange.sendResponseHeaders(502, -1);
+                } else {
+                    byte[] body = RESULT.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                }
+            }
+        });
+        assertThat(client.readWithRetry("incoming/fixture").pages().size()).isEqualTo(1);
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void stopsAfterASecondGatewayTimeout() {
+        var calls = new AtomicInteger();
+        server.createContext("/ocr", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                calls.incrementAndGet();
+                exchange.sendResponseHeaders(504, -1);
+            }
+        });
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
+                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_504");
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void doesNotRetryInvalidInput() {
+        var calls = new AtomicInteger();
+        server.createContext("/ocr", exchange -> {
+            try (exchange) {
+                exchange.getRequestBody().readAllBytes();
+                calls.incrementAndGet();
+                exchange.sendResponseHeaders(400, -1);
+            }
+        });
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
+                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_400");
+        assertThat(calls.get()).isEqualTo(1);
     }
 
     @Test

@@ -33,6 +33,10 @@ final class ContractOcrJob {
 
     @TransactionalEventListener
     public void afterRegistration(OcrRequested request) {
+        if (request.fileCount() > 1) {
+            fail(request, "PENDING", "OCR_MULTIPLE_FILES_UNSUPPORTED");
+            return;
+        }
         try {
             executor.execute(() -> process(request));
         } catch (RejectedExecutionException exception) {
@@ -62,7 +66,7 @@ final class ContractOcrJob {
             if (!bucket.equals(source.bucket())) {
                 throw new FastApiOcrClient.Failure("OCR_BUCKET_MISMATCH");
             }
-            finish(request, "PROCESSING", client.read(source.key()), null);
+            finish(request, "PROCESSING", client.readWithRetry(source.key()), null);
         } catch (FastApiOcrClient.Failure exception) {
             fail(request, "PROCESSING", exception.getMessage());
         } catch (RuntimeException exception) {
