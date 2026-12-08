@@ -9,6 +9,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -23,15 +24,20 @@ final class ContractExtractJob {
     private final Executor executor;
     private final FastApiExtractClient client;
     private final ContractAnalysisDeadline deadline;
+    private final ApplicationEventPublisher events;
+    private final boolean reviewEnabled;
 
     ContractExtractJob(JdbcClient db, PlatformTransactionManager transactions, Executor executor,
-                       FastApiExtractClient client, ContractAnalysisDeadline deadline) {
+                       FastApiExtractClient client, ContractAnalysisDeadline deadline, ApplicationEventPublisher events,
+                       boolean reviewEnabled) {
         this.db = db;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.executor = executor;
         this.client = client;
         this.deadline = deadline;
+        this.events = events;
+        this.reviewEnabled = reviewEnabled;
     }
 
     @TransactionalEventListener
@@ -86,7 +92,7 @@ final class ContractExtractJob {
 
     private void process(OcrCompleted request, Extraction extraction) {
         try {
-            complete(request, extraction.id(), client.extract(extraction.pages(), deadline.expiresAt(request.attemptId())));
+            complete(request, extraction, client.extract(extraction.pages(), deadline.expiresAt(request.attemptId())));
         } catch (Failure exception) {
             fail(request, extraction.id(), exception.getMessage());
         } catch (RuntimeException exception) {
@@ -94,23 +100,23 @@ final class ContractExtractJob {
         }
     }
 
-    private void complete(OcrCompleted request, UUID id, JsonNode result) {
+    private void complete(OcrCompleted request, Extraction extraction, JsonNode result) {
         transaction.executeWithoutResult(status -> {
             Instant end = deadline.expiresAt(request.attemptId());
-            deadline.limitLockWait(requireTimeRemaining(end));
+            deadline.limitLockWait(deadline.requireTimeRemaining(end, "EXTRACT_TIMEOUT"));
             if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), "EXTRACTING")) {
                 return;
             }
-            deadline.limitLockWait(requireTimeRemaining(end));
+            deadline.limitLockWait(deadline.requireTimeRemaining(end, "EXTRACT_TIMEOUT"));
             boolean processing = db.sql("""
                     SELECT id FROM contract_details WHERE id = :id AND ocr_result_id = :attempt
                       AND extraction_status = 'PROCESSING' AND status = 'ACTIVE' AND deleted_at IS NULL FOR UPDATE
-                    """).param("id", id).param("attempt", request.attemptId()).query(UUID.class).optional().isPresent();
+                    """).param("id", extraction.id()).param("attempt", request.attemptId()).query(UUID.class).optional().isPresent();
             if (!processing) {
                 return;
             }
-            requireTimeRemaining(end);
-            db.sql("""
+            deadline.requireTimeRemaining(end, "EXTRACT_TIMEOUT");
+            int updated = db.sql("""
                     UPDATE contract_details d SET
                         extraction_status = 'COMPLETED', updated_at = CURRENT_TIMESTAMP,
                         extraction_version = (ai.meta ->> 'extraction_version')::integer,
@@ -132,19 +138,15 @@ final class ContractExtractJob {
                     )
                     WHERE d.id = :id AND d.extraction_status = 'PROCESSING'
                       AND d.status = 'ACTIVE' AND d.deleted_at IS NULL
-                    """).param("id", id).param("result", result.toString()).update();
-            // Roll back even if writing the result itself consumed the remaining budget.
-            requireTimeRemaining(end);
-            // The contract stays at EXTRACTING until a review starts. This row records extraction completion.
+                    """).param("id", extraction.id()).param("result", result.toString()).update();
+            if (updated == 1 && reviewEnabled) {
+                // Persist the handoff so a crash before the after-commit listener remains recoverable.
+                ContractAnalysisState.updateContract(db, request.contractId(), "REVIEWING");
+                events.publishEvent(new ExtractCompleted(request.contractId(), request.attemptId(),
+                        extraction.id(), extraction.pages(), result));
+            }
+            deadline.requireTimeRemaining(end, "EXTRACT_TIMEOUT");
         });
-    }
-
-    private long requireTimeRemaining(Instant end) {
-        long millis = deadline.remaining(end).toMillis();
-        if (millis <= 0) {
-            throw new Failure("EXTRACT_TIMEOUT");
-        }
-        return millis;
     }
 
     private void fail(OcrCompleted request, UUID id, String code) {
@@ -175,6 +177,8 @@ final class ContractExtractJob {
     private boolean lockCurrent(OcrCompleted request) {
         return deadline.lockOpen(request.contractId(), request.attemptId(), "EXTRACTING");
     }
+
+    record ExtractCompleted(UUID contractId, UUID attemptId, UUID detailId, String pages, JsonNode contract) {}
 
     private record Extraction(UUID id, String pages) {}
 }

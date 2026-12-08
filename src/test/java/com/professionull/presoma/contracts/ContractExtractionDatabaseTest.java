@@ -56,7 +56,7 @@ class ContractExtractionDatabaseTest {
     void resultRowLockCannotExtendTheExtractionBudget() throws Exception {
         var attempt = attempt();
         var client = mock(FastApiExtractClient.class);
-        var job = new ContractExtractJob(db, transactions, Runnable::run, client, deadline);
+        var job = new ContractExtractJob(db, transactions, Runnable::run, client, deadline, event -> {}, false);
         try (Connection blocker = source.getConnection()) {
             blocker.setAutoCommit(false);
             when(client.extract(any(), any())).thenAnswer(invocation -> {
@@ -104,6 +104,47 @@ class ContractExtractionDatabaseTest {
         db.sql("ALTER TABLE contracts DROP CONSTRAINT reject_one_failure").update();
         deadline.recover();
         assertThat(status(blocked)).isEqualTo("FAILED");
+    }
+
+    @Test
+    void reviewRowLockCannotPublishAfterTheDeadline() throws Exception {
+        var attempt = attempt();
+        var detail = db.sql("""
+                INSERT INTO contract_details(contract_id,ocr_result_id,revision_no,extraction_status,deposit_amount)
+                VALUES (:contract,:attempt,1,'COMPLETED',5000000) RETURNING id
+                """).param("contract", attempt.contractId()).param("attempt", attempt.attemptId()).query(UUID.class).single();
+        ContractAnalysisState.updateContract(db, attempt.contractId(), "REVIEWING");
+        var json = new ObjectMapper();
+        var event = new ContractExtractJob.ExtractCompleted(attempt.contractId(), attempt.attemptId(), detail,
+                "[{}]", json.readTree("{}"));
+        var client = mock(FastApiReviewClient.class);
+        var job = new ContractReviewJob(db, transactions, Runnable::run, client, deadline);
+        try (var blocker = source.getConnection()) {
+            blocker.setAutoCommit(false);
+            when(client.review(any(), any(), any())).thenAnswer(invocation -> {
+                try (var lock = blocker.prepareStatement("SELECT id FROM contract_reviews WHERE contract_detail_id=? FOR UPDATE")) {
+                    lock.setObject(1, detail);
+                    try (var result = lock.executeQuery()) {
+                        assertThat(result.next()).isTrue();
+                    }
+                }
+                db.sql("UPDATE ocr_results SET created_at=clock_timestamp()-interval '29 seconds' WHERE id=:id")
+                        .param("id", attempt.attemptId()).update();
+                return json.readTree("""
+                        {"summary":"fixture","findings":[],"meta":{"model_name":"test","model_version":"1","prompt_version":1}}
+                        """);
+            });
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> job.onExtractCompleted(event));
+            blocker.rollback();
+        }
+        deadline.recover();
+        assertThat(status(attempt)).isEqualTo("FAILED");
+        assertThat(db.sql("""
+                SELECT d.extraction_status='COMPLETED' AND d.deposit_amount=5000000
+                       AND r.result_status='FAILED' AND r.summary IS NULL AND c.published_review_id IS NULL
+                FROM contract_reviews r JOIN contract_details d ON r.contract_detail_id=d.id
+                JOIN contracts c ON c.id=d.contract_id WHERE d.id=:detail
+                """).param("detail", detail).query(Boolean.class).single()).isTrue();
     }
 
     private OcrCompleted attempt() {
