@@ -44,6 +44,14 @@ final class ContractAnalysisDeadline {
         return Duration.between(databaseNow, end);
     }
 
+    long requireTimeRemaining(Instant end, String failureCode) {
+        long millis = remaining(end).toMillis();
+        if (millis <= 0) {
+            throw new FastApiClient.Failure(failureCode);
+        }
+        return millis;
+    }
+
     void limitLockWait(long millis) {
         db.sql("SELECT set_config('lock_timeout', :value, true)")
                 .param("value", Math.min(millis, Integer.MAX_VALUE) + "ms").query(String.class).single();
@@ -73,7 +81,7 @@ final class ContractAnalysisDeadline {
                 WHERE c.deleted_at IS NULL AND c.status IN ('ACTIVE','PRIVATE')
                   AND (CAST(:cursor AS uuid) IS NULL OR c.id > :cursor)
                   AND o.created_at <= statement_timestamp() - :millis * interval '1 millisecond'
-                  AND (c.processing_status IN ('UPLOADED','OCR_PROCESSING')
+                  AND (c.processing_status IN ('UPLOADED','OCR_PROCESSING','REVIEWING')
                        OR (:extract AND c.processing_status = 'EXTRACTING' AND NOT EXISTS (
                             SELECT 1 FROM contract_details WHERE ocr_result_id = o.id
                             AND extraction_status = 'COMPLETED' AND status = 'ACTIVE' AND deleted_at IS NULL)))
@@ -109,6 +117,13 @@ final class ContractAnalysisDeadline {
                     UPDATE contract_details SET extraction_status = 'FAILED', updated_at = CURRENT_TIMESTAMP
                     WHERE ocr_result_id = :id AND extraction_status IN ('PENDING','PROCESSING')
                       AND status = 'ACTIVE' AND deleted_at IS NULL
+                    """).param("id", attemptId).update();
+        } else if ("REVIEWING".equals(stage)) {
+            db.sql("""
+                    UPDATE contract_reviews r SET result_status = 'FAILED', error_code = 'ANALYSIS_TIMEOUT',
+                           completed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+                    FROM contract_details d WHERE r.contract_detail_id = d.id AND d.ocr_result_id = :id
+                      AND r.result_status IN ('PENDING','PROCESSING') AND r.status = 'ACTIVE' AND r.deleted_at IS NULL
                     """).param("id", attemptId).update();
         } else {
             db.sql("""

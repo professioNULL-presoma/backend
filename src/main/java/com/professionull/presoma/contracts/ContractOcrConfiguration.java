@@ -66,12 +66,31 @@ class ContractOcrConfiguration {
     @Bean
     @ConditionalOnProperty(name = "EXTRACT_ENABLED", havingValue = "true")
     ContractExtractJob contractExtractJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
-                                          ContractAnalysisDeadline deadline,
+                                          ApplicationEventPublisher events, ContractAnalysisDeadline deadline,
+                                          @Value("${REVIEW_ENABLED:false}") boolean reviewEnabled,
                                           @Qualifier("contractExtractExecutor") ThreadPoolTaskExecutor executor,
                                           @Value("${OCR_BASE_URL:}") String baseUrl,
                                           @Value("${OCR_CONNECT_TIMEOUT:PT3S}") String connectTimeout,
                                           @Value("${EXTRACT_READ_TIMEOUT:PT105S}") String readTimeout) {
         var client = new FastApiExtractClient(baseUrl, Duration.parse(connectTimeout), Duration.parse(readTimeout), json);
-        return new ContractExtractJob(db, transactions, executor, client, deadline);
+        return new ContractExtractJob(db, transactions, executor, client, deadline, events, reviewEnabled);
+    }
+
+    @Bean(defaultCandidate = false)
+    @ConditionalOnProperty(name = {"EXTRACT_ENABLED", "REVIEW_ENABLED"}, havingValue = "true")
+    ThreadPoolTaskExecutor contractReviewExecutor() {
+        return executor("contract-review-", 430, 1);
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = {"EXTRACT_ENABLED", "REVIEW_ENABLED"}, havingValue = "true")
+    ContractReviewJob contractReviewJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
+                                        ContractAnalysisDeadline deadline,
+                                        @Qualifier("contractReviewExecutor") ThreadPoolTaskExecutor executor,
+                                        @Value("${OCR_BASE_URL:}") String baseUrl,
+                                        @Value("${OCR_CONNECT_TIMEOUT:PT3S}") Duration connectTimeout,
+                                        @Value("${REVIEW_READ_TIMEOUT:PT210S}") Duration readTimeout) {
+        var client = new FastApiReviewClient(baseUrl, connectTimeout, readTimeout, json);
+        return new ContractReviewJob(db, transactions, executor, client, deadline);
     }
 }
