@@ -4,16 +4,23 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 final class ContractAnalysisDeadline {
+    private static final Logger log = LoggerFactory.getLogger(ContractAnalysisDeadline.class);
+    private static final int PAGE_SIZE = 100;
+    static final int RECOVERY_LOCK_WAIT_MILLIS = 50;
     private final JdbcClient db;
     private final TransactionTemplate transaction;
     private final Duration timeout;
     private final boolean extractEnabled;
+    private UUID recoveryCursor;
 
     ContractAnalysisDeadline(JdbcClient db, PlatformTransactionManager transactions, Duration timeout,
                              boolean extractEnabled) {
@@ -22,6 +29,7 @@ final class ContractAnalysisDeadline {
         }
         this.db = db;
         this.transaction = new TransactionTemplate(transactions);
+        this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.timeout = timeout;
         this.extractEnabled = extractEnabled;
     }
@@ -31,12 +39,22 @@ final class ContractAnalysisDeadline {
                 .query(OffsetDateTime.class).single().toInstant().plus(timeout);
     }
 
+    Duration remaining(Instant end) {
+        Instant databaseNow = db.sql("SELECT clock_timestamp()").query(OffsetDateTime.class).single().toInstant();
+        return Duration.between(databaseNow, end);
+    }
+
+    void limitLockWait(long millis) {
+        db.sql("SELECT set_config('lock_timeout', :value, true)")
+                .param("value", Math.min(millis, Integer.MAX_VALUE) + "ms").query(String.class).single();
+    }
+
     // Called inside the worker's transaction, before claiming or publishing.
     boolean lockOpen(UUID contractId, UUID attemptId, String stage) {
         if (!ContractAnalysisState.lockCurrent(db, contractId, attemptId, stage)) {
             return false;
         }
-        if (Instant.now().isBefore(expiresAt(attemptId))) {
+        if (remaining(expiresAt(attemptId)).isPositive()) {
             return true;
         }
         expireLocked(contractId, attemptId, stage);
@@ -45,28 +63,37 @@ final class ContractAnalysisDeadline {
 
     @Scheduled(fixedDelayString = "${ANALYSIS_RECOVERY_INTERVAL:PT10S}")
     void recover() {
-        transaction.executeWithoutResult(status -> {
-            // Skip rows in use by another worker. Re-read the latest attempt after locking the contract.
-            var expired = db.sql("""
-                    SELECT c.id, o.id AS attempt_id, c.processing_status
-                    FROM contracts c
-                    JOIN LATERAL (SELECT id, created_at FROM ocr_results
-                        WHERE contract_id = c.id AND status = 'ACTIVE' AND deleted_at IS NULL
-                        ORDER BY attempt_no DESC LIMIT 1) o ON true
-                    WHERE c.deleted_at IS NULL AND c.status IN ('ACTIVE','PRIVATE')
-                      AND o.created_at <= :cutoff
-                      AND (c.processing_status IN ('UPLOADED','OCR_PROCESSING')
-                           OR (:extract AND c.processing_status = 'EXTRACTING' AND NOT EXISTS (
-                                SELECT 1 FROM contract_details WHERE ocr_result_id = o.id
-                                AND extraction_status = 'COMPLETED' AND status = 'ACTIVE' AND deleted_at IS NULL)))
-                    ORDER BY o.created_at, c.id LIMIT 100 FOR UPDATE OF c SKIP LOCKED
-                    """).param("cutoff", OffsetDateTime.now().minus(timeout)).param("extract", extractEnabled)
-                    .query((row, index) -> new Attempt(row.getObject("id", UUID.class),
-                            row.getObject("attempt_id", UUID.class), row.getString("processing_status"))).list();
-            for (var attempt : expired) {
-                lockOpen(attempt.contractId(), attempt.attemptId(), attempt.stage());
+        // Page by a stable key so even a full page of persistently failing rows cannot starve later contracts.
+        var expired = db.sql("""
+                SELECT c.id, o.id AS attempt_id, c.processing_status
+                FROM contracts c
+                JOIN LATERAL (SELECT id, created_at FROM ocr_results
+                    WHERE contract_id = c.id AND status = 'ACTIVE' AND deleted_at IS NULL
+                    ORDER BY attempt_no DESC LIMIT 1) o ON true
+                WHERE c.deleted_at IS NULL AND c.status IN ('ACTIVE','PRIVATE')
+                  AND (CAST(:cursor AS uuid) IS NULL OR c.id > :cursor)
+                  AND o.created_at <= statement_timestamp() - :millis * interval '1 millisecond'
+                  AND (c.processing_status IN ('UPLOADED','OCR_PROCESSING')
+                       OR (:extract AND c.processing_status = 'EXTRACTING' AND NOT EXISTS (
+                            SELECT 1 FROM contract_details WHERE ocr_result_id = o.id
+                            AND extraction_status = 'COMPLETED' AND status = 'ACTIVE' AND deleted_at IS NULL)))
+                ORDER BY c.id LIMIT :limit
+                """).param("cursor", recoveryCursor).param("millis", timeout.toMillis())
+                .param("extract", extractEnabled).param("limit", PAGE_SIZE)
+                .query((row, index) -> new Attempt(row.getObject("id", UUID.class),
+                        row.getObject("attempt_id", UUID.class), row.getString("processing_status"))).list();
+        for (var attempt : expired) {
+            try {
+                transaction.executeWithoutResult(status -> {
+                    // A busy contract or detail can be retried on the next pass.
+                    limitLockWait(RECOVERY_LOCK_WAIT_MILLIS);
+                    lockOpen(attempt.contractId(), attempt.attemptId(), attempt.stage());
+                });
+            } catch (RuntimeException exception) {
+                log.warn("Could not recover analysis attempt {} ({})", attempt.attemptId(), exception.getClass().getSimpleName());
             }
-        });
+        }
+        recoveryCursor = expired.size() == PAGE_SIZE ? expired.getLast().contractId() : null;
     }
 
     private void expireLocked(UUID contractId, UUID attemptId, String stage) {

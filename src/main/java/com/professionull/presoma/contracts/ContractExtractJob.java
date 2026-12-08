@@ -2,6 +2,7 @@ package com.professionull.presoma.contracts;
 
 import com.professionull.presoma.contracts.ContractOcrJob.OcrCompleted;
 import com.professionull.presoma.contracts.FastApiClient.Failure;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Executor;
@@ -95,9 +96,20 @@ final class ContractExtractJob {
 
     private void complete(OcrCompleted request, UUID id, JsonNode result) {
         transaction.executeWithoutResult(status -> {
-            if (!lockCurrent(request)) {
+            Instant end = deadline.expiresAt(request.attemptId());
+            deadline.limitLockWait(requireTimeRemaining(end));
+            if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), "EXTRACTING")) {
                 return;
             }
+            deadline.limitLockWait(requireTimeRemaining(end));
+            boolean processing = db.sql("""
+                    SELECT id FROM contract_details WHERE id = :id AND ocr_result_id = :attempt
+                      AND extraction_status = 'PROCESSING' AND status = 'ACTIVE' AND deleted_at IS NULL FOR UPDATE
+                    """).param("id", id).param("attempt", request.attemptId()).query(UUID.class).optional().isPresent();
+            if (!processing) {
+                return;
+            }
+            requireTimeRemaining(end);
             db.sql("""
                     UPDATE contract_details d SET
                         extraction_status = 'COMPLETED', updated_at = CURRENT_TIMESTAMP,
@@ -121,14 +133,27 @@ final class ContractExtractJob {
                     WHERE d.id = :id AND d.extraction_status = 'PROCESSING'
                       AND d.status = 'ACTIVE' AND d.deleted_at IS NULL
                     """).param("id", id).param("result", result.toString()).update();
+            // Roll back even if writing the result itself consumed the remaining budget.
+            requireTimeRemaining(end);
             // The contract stays at EXTRACTING until a review starts. This row records extraction completion.
         });
+    }
+
+    private long requireTimeRemaining(Instant end) {
+        long millis = deadline.remaining(end).toMillis();
+        if (millis <= 0) {
+            throw new Failure("EXTRACT_TIMEOUT");
+        }
+        return millis;
     }
 
     private void fail(OcrCompleted request, UUID id, String code) {
         log.warn("Extraction for OCR attempt {} failed ({})", request.attemptId(), code);
         try {
             transaction.executeWithoutResult(status -> {
+                // Before expiry, allow the remaining budget to persist an ordinary upstream failure.
+                long remaining = deadline.remaining(deadline.expiresAt(request.attemptId())).toMillis();
+                deadline.limitLockWait(Math.max(ContractAnalysisDeadline.RECOVERY_LOCK_WAIT_MILLIS, remaining));
                 if (!lockCurrent(request)) {
                     return;
                 }
