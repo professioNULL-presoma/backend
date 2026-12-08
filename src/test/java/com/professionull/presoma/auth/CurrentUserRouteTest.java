@@ -34,6 +34,8 @@ class CurrentUserRouteTest {
     private final UUID id = UUID.randomUUID();
     @MockitoBean
     private AuthService auth;
+    @MockitoBean
+    private RefreshSessions refreshSessions;
     private MockMvc mvc;
 
     @BeforeEach
