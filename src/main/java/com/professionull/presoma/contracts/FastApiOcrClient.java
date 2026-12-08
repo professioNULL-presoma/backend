@@ -2,6 +2,7 @@ package com.professionull.presoma.contracts;
 
 import com.professionull.presoma.contracts.FastApiClient.Failure;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import org.springframework.http.MediaType;
 import org.springframework.util.LinkedMultiValueMap;
@@ -15,21 +16,18 @@ final class FastApiOcrClient {
         this.http = new FastApiClient(baseUrl, "/ocr", "OCR", connectTimeout, readTimeout, json);
     }
 
-    Result readWithRetry(String objectKey) {
-        try {
-            return read(objectKey);
-        } catch (Failure failure) {
-            if (!"OCR_HTTP_502".equals(failure.getMessage()) && !"OCR_HTTP_504".equals(failure.getMessage())) {
-                throw failure;
-            }
-            return read(objectKey);
-        }
+    Result readWithRetry(String objectKey, Instant deadline) {
+        return parse(http.postWithRetry(MediaType.MULTIPART_FORM_DATA, form(objectKey), deadline));
     }
 
     Result read(String objectKey) {
+        return parse(http.post(MediaType.MULTIPART_FORM_DATA, form(objectKey), Instant.MAX));
+    }
+
+    private static LinkedMultiValueMap<String, String> form(String objectKey) {
         var form = new LinkedMultiValueMap<String, String>();
         form.add("s3_key", objectKey);
-        return parse(http.post(MediaType.MULTIPART_FORM_DATA, form));
+        return form;
     }
 
     private static Result parse(JsonNode response) {

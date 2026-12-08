@@ -21,10 +21,11 @@ final class ContractOcrJob {
     private final Executor executor;
     private final FastApiOcrClient client;
     private final String bucket;
+    private final ContractAnalysisDeadline deadline;
     private final ApplicationEventPublisher events;
 
     ContractOcrJob(JdbcClient db, PlatformTransactionManager transactions, Executor executor,
-                   FastApiOcrClient client, String bucket, ApplicationEventPublisher events) {
+                   FastApiOcrClient client, String bucket, ApplicationEventPublisher events, ContractAnalysisDeadline deadline) {
         this.db = db;
         this.transaction = new TransactionTemplate(transactions);
         // Queue rejection is handled on the registration thread after the intake transaction committed.
@@ -32,6 +33,7 @@ final class ContractOcrJob {
         this.executor = executor;
         this.client = client;
         this.bucket = bucket;
+        this.deadline = deadline;
         this.events = events;
     }
 
@@ -70,7 +72,7 @@ final class ContractOcrJob {
             if (!bucket.equals(source.bucket())) {
                 throw new Failure("OCR_BUCKET_MISMATCH");
             }
-            finish(request, "PROCESSING", client.readWithRetry(source.key()), null);
+            finish(request, "PROCESSING", client.readWithRetry(source.key(), deadline.expiresAt(request.attemptId())), null);
         } catch (Failure exception) {
             fail(request, "PROCESSING", exception.getMessage());
         } catch (RuntimeException exception) {
@@ -80,7 +82,7 @@ final class ContractOcrJob {
 
     private boolean claim(OcrRequested request) {
         return Boolean.TRUE.equals(transaction.execute(status -> {
-            if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), "UPLOADED")) {
+            if (!deadline.lockOpen(request.contractId(), request.attemptId(), "UPLOADED")) {
                 return false;
             }
             int claimed = db.sql("""
@@ -112,7 +114,7 @@ final class ContractOcrJob {
         String contractStatus = failed ? "FAILED" : retake ? "RETAKE_REQUIRED" : "EXTRACTING";
         String expectedContract = "PENDING".equals(expected) ? "UPLOADED" : "OCR_PROCESSING";
         transaction.executeWithoutResult(status -> {
-            if (!ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), expectedContract)) {
+            if (!deadline.lockOpen(request.contractId(), request.attemptId(), expectedContract)) {
                 return;
             }
             int updated = db.sql("""

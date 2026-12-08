@@ -21,14 +21,16 @@ final class ContractExtractJob {
     private final TransactionTemplate transaction;
     private final Executor executor;
     private final FastApiExtractClient client;
+    private final ContractAnalysisDeadline deadline;
 
     ContractExtractJob(JdbcClient db, PlatformTransactionManager transactions, Executor executor,
-                       FastApiExtractClient client) {
+                       FastApiExtractClient client, ContractAnalysisDeadline deadline) {
         this.db = db;
         this.transaction = new TransactionTemplate(transactions);
         this.transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.executor = executor;
         this.client = client;
+        this.deadline = deadline;
     }
 
     @TransactionalEventListener
@@ -68,13 +70,22 @@ final class ContractExtractJob {
         } catch (RuntimeException exception) {
             log.error("Could not start extraction for OCR attempt {} ({})",
                     request.attemptId(), exception.getClass().getSimpleName());
+            transaction.executeWithoutResult(status -> {
+                if (lockCurrent(request)) {
+                    db.sql("""
+                            UPDATE contracts SET processing_status = 'FAILED', updated_at = CURRENT_TIMESTAMP
+                            WHERE id = :contract AND NOT EXISTS (SELECT 1 FROM contract_details
+                                WHERE ocr_result_id = :attempt AND revision_no = 1)
+                            """).param("contract", request.contractId()).param("attempt", request.attemptId()).update();
+                }
+            });
             return Optional.empty();
         }
     }
 
     private void process(OcrCompleted request, Extraction extraction) {
         try {
-            complete(request, extraction.id(), client.extract(extraction.pages()));
+            complete(request, extraction.id(), client.extract(extraction.pages(), deadline.expiresAt(request.attemptId())));
         } catch (Failure exception) {
             fail(request, extraction.id(), exception.getMessage());
         } catch (RuntimeException exception) {
@@ -137,7 +148,7 @@ final class ContractExtractJob {
     }
 
     private boolean lockCurrent(OcrCompleted request) {
-        return ContractAnalysisState.lockCurrent(db, request.contractId(), request.attemptId(), "EXTRACTING");
+        return deadline.lockOpen(request.contractId(), request.attemptId(), "EXTRACTING");
     }
 
     private record Extraction(UUID id, String pages) {}

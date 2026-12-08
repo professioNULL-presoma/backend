@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -89,7 +90,7 @@ class FastApiOcrClientTest {
                 }
             }
         });
-        assertThat(client.readWithRetry("incoming/fixture").pages().size()).isEqualTo(1);
+        assertThat(client.readWithRetry("incoming/fixture", Instant.MAX).pages().size()).isEqualTo(1);
         assertThat(calls.get()).isEqualTo(2);
     }
 
@@ -103,7 +104,7 @@ class FastApiOcrClientTest {
                 exchange.sendResponseHeaders(504, -1);
             }
         });
-        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture", Instant.MAX))
                 .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_HTTP_504");
         assertThat(calls.get()).isEqualTo(2);
     }
@@ -118,7 +119,7 @@ class FastApiOcrClientTest {
                 exchange.sendResponseHeaders(400, -1);
             }
         });
-        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture", Instant.MAX))
                 .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_HTTP_400");
         assertThat(calls.get()).isEqualTo(1);
     }

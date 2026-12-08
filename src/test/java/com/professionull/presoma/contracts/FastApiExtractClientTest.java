@@ -5,6 +5,8 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +32,7 @@ class FastApiExtractClientTest {
             "meta":{"model_name":"fixture","model_version":"fixture-v1","prompt_version":2,"extraction_version":2}}
             """;
 
+    private final AtomicInteger calls = new AtomicInteger();
     private final ObjectMapper json = new ObjectMapper();
     private final AtomicReference<String> body = new AtomicReference<>();
     private final AtomicReference<String> contentType = new AtomicReference<>();
@@ -53,7 +56,7 @@ class FastApiExtractClientTest {
     void sendsStoredPagesAsJsonAndKeepsEvidenceAndNulls() {
         respond(200, RESULT);
 
-        var result = client.extract(PAGES);
+        var result = client.extract(PAGES, Instant.MAX);
 
         assertThat(contentType.get()).startsWith("application/json");
         assertThat(json.readTree(body.get())).isEqualTo(json.createObjectNode().set("pages", json.readTree(PAGES)));
@@ -65,25 +68,46 @@ class FastApiExtractClientTest {
     @Test
     void rejectsAnInvalidExtractedDate() {
         respond(200, RESULT.replace("2027-01-01", "2027-02-30"));
-        assertThatThrownBy(() -> client.extract(PAGES))
+        assertThatThrownBy(() -> client.extract(PAGES, Instant.MAX))
                 .isInstanceOf(FastApiClient.Failure.class).hasMessage("EXTRACT_INVALID_RESPONSE");
     }
 
     @Test
     void reportsTheExtractStageErrorWithoutTheUpstreamBody() {
         respond(504, "{\"detail\":\"provider timeout\"}");
-        assertThatThrownBy(() -> client.extract(PAGES))
+        assertThatThrownBy(() -> client.extract(PAGES, Instant.MAX))
                 .isInstanceOf(FastApiClient.Failure.class).hasMessage("EXTRACT_HTTP_504");
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void retriesBadGatewayOnceWithTheSameRequest() {
+        respond(502, 200, RESULT);
+        assertThat(client.extract(PAGES, Instant.MAX).path("monthly_rent_amount").longValue()).isEqualTo(450000);
+        assertThat(calls.get()).isEqualTo(2);
+    }
+
+    @Test
+    void doesNotRetryInvalidInputOrStartAfterTheDeadline() {
+        respond(422, "{}");
+        assertThatThrownBy(() -> client.extract(PAGES, Instant.EPOCH)).hasMessage("EXTRACT_TIMEOUT");
+        assertThat(calls.get()).isZero();
+        assertThatThrownBy(() -> client.extract(PAGES, Instant.MAX)).hasMessage("EXTRACT_HTTP_422");
+        assertThat(calls.get()).isOne();
     }
 
     private void respond(int status, String response) {
+        respond(status, status, response);
+    }
+
+    private void respond(int firstStatus, int laterStatus, String response) {
         byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
         server.createContext("/extract", exchange -> {
             try (exchange) {
                 contentType.set(exchange.getRequestHeaders().getFirst("Content-Type"));
                 body.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
-                exchange.sendResponseHeaders(status, bytes.length);
+                exchange.sendResponseHeaders(calls.incrementAndGet() == 1 ? firstStatus : laterStatus, bytes.length);
                 exchange.getResponseBody().write(bytes);
             }
         });

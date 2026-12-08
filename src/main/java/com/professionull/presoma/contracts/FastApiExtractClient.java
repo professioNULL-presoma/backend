@@ -2,6 +2,7 @@ package com.professionull.presoma.contracts;
 
 import com.professionull.presoma.contracts.FastApiClient.Failure;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -19,12 +20,12 @@ final class FastApiExtractClient {
         this.json = json;
     }
 
-    JsonNode extract(String storedPages) {
+    JsonNode extract(String storedPages, Instant deadline) {
         var pages = json.readTree(storedPages);
         if (!pages.isArray() || pages.isEmpty()) {
             throw new Failure("EXTRACT_INVALID_PAGES");
         }
-        var result = http.post(MediaType.APPLICATION_JSON, Map.of("pages", pages));
+        var result = http.postWithRetry(MediaType.APPLICATION_JSON, Map.of("pages", pages), deadline);
         validate(result);
         return result;
     }

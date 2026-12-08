@@ -9,14 +9,23 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.ObjectMapper;
 
 @Configuration(proxyBeanMethods = false)
 @Profile("postgres")
+@EnableScheduling
 @ConditionalOnProperty(name = "OCR_ENABLED", havingValue = "true")
 class ContractOcrConfiguration {
+    @Bean
+    ContractAnalysisDeadline analysisDeadline(JdbcClient db, PlatformTransactionManager transactions,
+            @Value("${ANALYSIS_TIMEOUT:PT16M}") Duration timeout,
+            @Value("${EXTRACT_ENABLED:false}") boolean extractEnabled) {
+        return new ContractAnalysisDeadline(db, transactions, timeout, extractEnabled);
+    }
+
     @Bean(defaultCandidate = false)
     ThreadPoolTaskExecutor contractOcrExecutor() {
         return executor("contract-ocr-", 250, 1);
@@ -41,7 +50,7 @@ class ContractOcrConfiguration {
 
     @Bean
     ContractOcrJob contractOcrJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
-                                  ApplicationEventPublisher events,
+                                  ApplicationEventPublisher events, ContractAnalysisDeadline deadline,
                                   @Qualifier("contractOcrExecutor") ThreadPoolTaskExecutor executor,
                                   @Value("${OCR_BASE_URL:}") String baseUrl,
                                   @Value("${OCR_S3_BUCKET:${UPLOAD_S3_BUCKET:}}") String bucket,
@@ -51,17 +60,18 @@ class ContractOcrConfiguration {
             throw new IllegalArgumentException("OCR_S3_BUCKET or UPLOAD_S3_BUCKET is required for OCR");
         }
         var client = new FastApiOcrClient(baseUrl, Duration.parse(connectTimeout), Duration.parse(readTimeout), json);
-        return new ContractOcrJob(db, transactions, executor, client, bucket, events);
+        return new ContractOcrJob(db, transactions, executor, client, bucket, events, deadline);
     }
 
     @Bean
     @ConditionalOnProperty(name = "EXTRACT_ENABLED", havingValue = "true")
     ContractExtractJob contractExtractJob(JdbcClient db, PlatformTransactionManager transactions, ObjectMapper json,
+                                          ContractAnalysisDeadline deadline,
                                           @Qualifier("contractExtractExecutor") ThreadPoolTaskExecutor executor,
                                           @Value("${OCR_BASE_URL:}") String baseUrl,
                                           @Value("${OCR_CONNECT_TIMEOUT:PT3S}") String connectTimeout,
                                           @Value("${EXTRACT_READ_TIMEOUT:PT105S}") String readTimeout) {
         var client = new FastApiExtractClient(baseUrl, Duration.parse(connectTimeout), Duration.parse(readTimeout), json);
-        return new ContractExtractJob(db, transactions, executor, client);
+        return new ContractExtractJob(db, transactions, executor, client, deadline);
     }
 }
