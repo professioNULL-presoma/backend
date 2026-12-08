@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -64,14 +65,14 @@ class FastApiOcrClientTest {
     void rejectsAnInconsistentRetakeResponse() {
         respond(200, RESULT.replace("[1]}", "[]}"));
         assertThatThrownBy(() -> client.read("incoming/fixture"))
-                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_INVALID_RESPONSE");
+                .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_INVALID_RESPONSE");
     }
 
     @Test
     void recordsUpstreamStatusWithoutIncludingItsBody() {
         respond(502, "{\"detail\":\"internal storage error\"}");
         assertThatThrownBy(() -> client.read("incoming/fixture"))
-                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_502");
+                .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_HTTP_502");
     }
 
     @Test
@@ -89,7 +90,7 @@ class FastApiOcrClientTest {
                 }
             }
         });
-        assertThat(client.readWithRetry("incoming/fixture").pages().size()).isEqualTo(1);
+        assertThat(client.readWithRetry("incoming/fixture", Instant.MAX).pages().size()).isEqualTo(1);
         assertThat(calls.get()).isEqualTo(2);
     }
 
@@ -103,8 +104,8 @@ class FastApiOcrClientTest {
                 exchange.sendResponseHeaders(504, -1);
             }
         });
-        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
-                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_504");
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture", Instant.MAX))
+                .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_HTTP_504");
         assertThat(calls.get()).isEqualTo(2);
     }
 
@@ -118,8 +119,8 @@ class FastApiOcrClientTest {
                 exchange.sendResponseHeaders(400, -1);
             }
         });
-        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture"))
-                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_HTTP_400");
+        assertThatThrownBy(() -> client.readWithRetry("incoming/fixture", Instant.MAX))
+                .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_HTTP_400");
         assertThat(calls.get()).isEqualTo(1);
     }
 
@@ -139,7 +140,7 @@ class FastApiOcrClientTest {
             }
         });
         assertThatThrownBy(() -> client.read("incoming/fixture"))
-                .isInstanceOf(FastApiOcrClient.Failure.class).hasMessage("OCR_TIMEOUT");
+                .isInstanceOf(FastApiClient.Failure.class).hasMessage("OCR_TIMEOUT");
     }
 
     private void respond(int status, String body) {
