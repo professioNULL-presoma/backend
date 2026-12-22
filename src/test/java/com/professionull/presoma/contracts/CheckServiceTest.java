@@ -42,7 +42,7 @@ class CheckServiceTest {
                 consent_document_id UUID, expires_at TIMESTAMP WITH TIME ZONE, storage_bucket VARCHAR, object_key VARCHAR,
                 object_url VARCHAR, display_name VARCHAR, file_type VARCHAR, file_size_bytes BIGINT, deleted_at TIMESTAMP)
                 """).update();
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__registry_checks.sql")).execute(source);
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V9__registry_checks.sql")).execute(source);
         db.sql("INSERT INTO users VALUES(?)").param(owner).update();
         db.sql("""
                 INSERT INTO uploads(id,user_id,status,consent_document_id,expires_at,storage_bucket,object_key,file_type,file_size_bytes)
