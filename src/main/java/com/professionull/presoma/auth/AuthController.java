@@ -1,12 +1,18 @@
 package com.professionull.presoma.auth;
 
 import com.professionull.presoma.api.Envelope;
+import jakarta.servlet.http.HttpServletResponse;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseCookie;
+import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -21,10 +27,13 @@ import org.springframework.web.bind.annotation.RestController;
 @Profile("postgres")
 @RequestMapping("/api")
 public class AuthController {
+    private static final String REFRESH_COOKIE = "jipsa_refresh";
     private final AuthService auth;
+    private final RefreshSessions refreshSessions;
 
-    public AuthController(AuthService auth) {
+    public AuthController(AuthService auth, RefreshSessions refreshSessions) {
         this.auth = auth;
+        this.refreshSessions = refreshSessions;
     }
 
     @PostMapping("/auth/signup")
@@ -47,11 +56,43 @@ public class AuthController {
 
     @PostMapping("/v1/sessions")
     @ResponseStatus(HttpStatus.CREATED)
-    public Envelope<Session> createSession(@RequestBody LoginRequest request) {
+    public Envelope<Session> createSession(@RequestBody LoginRequest request,
+            @CookieValue(name = REFRESH_COOKIE, required = false) String previousToken,
+            HttpServletResponse response) {
         LoginResult result = auth.login(request);
         SessionUser user = new SessionUser(result.user().id(), request.email().strip().toLowerCase(java.util.Locale.ROOT),
                 result.user().nickname());
-        return Envelope.ok(new Session(result.accessToken(), "Bearer", JwtAccessTokens.LIFETIME.toSeconds(), user));
+        var grant = refreshSessions.create(user.id(), previousToken);
+        setRefreshCookie(response, grant.token(), Duration.between(Instant.now(), grant.expiresAt().toInstant()));
+        return Envelope.ok(new Session(result.accessToken(), "Bearer", JwtAccessTokens.LIFETIME.toSeconds(),
+                user, grant.id()));
+    }
+
+    @PostMapping(value = "/v1/sessions/refresh", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public Envelope<AccessToken> refresh(@RequestBody SessionRequest request,
+            @CookieValue(name = REFRESH_COOKIE, required = false) String token,
+            HttpServletResponse response) {
+        var renewal = refreshSessions.refresh(request.sessionId(), token).orElseThrow(AuthException::invalidToken);
+        var grant = renewal.grant();
+        setRefreshCookie(response, grant.token(), Duration.between(Instant.now(), grant.expiresAt().toInstant()));
+        return Envelope.ok(new AccessToken(renewal.accessToken(), "Bearer", JwtAccessTokens.LIFETIME.toSeconds()));
+    }
+
+    @PostMapping(value = "/v1/sessions/logout", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(@RequestBody SessionRequest request,
+            @CookieValue(name = REFRESH_COOKIE, required = false) String token,
+            HttpServletResponse response) {
+        if (refreshSessions.logout(request.sessionId(), token)) {
+            setRefreshCookie(response, "", Duration.ZERO);
+        }
+    }
+
+    private static void setRefreshCookie(HttpServletResponse response, String token, Duration maxAge) {
+        response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(REFRESH_COOKIE, token)
+                .path("/api/v1/sessions").httpOnly(true).secure(true).sameSite("Strict")
+                .maxAge(maxAge.isNegative() ? Duration.ZERO : maxAge).build().toString());
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
     }
 
     @GetMapping("/v1/users/{userId}")
@@ -88,7 +129,9 @@ public class AuthController {
     public record CreateUser(String email, String password, String nickname, List<UUID> consentDocumentIds) {}
     public record CreatedUser(UUID id, String email, String nickname, OffsetDateTime createdAt) {}
     public record SessionUser(UUID id, String email, String nickname) {}
-    public record Session(String accessToken, String tokenType, long expiresIn, SessionUser user) {}
+    public record Session(String accessToken, String tokenType, long expiresIn, SessionUser user, UUID sessionId) {}
+    public record SessionRequest(UUID sessionId) {}
+    public record AccessToken(String accessToken, String tokenType, long expiresIn) {}
     public record LoginRequest(String email, String password) {}
     public record SignupResult(UUID userId) {}
     public record Member(UUID id, String nickname) {}

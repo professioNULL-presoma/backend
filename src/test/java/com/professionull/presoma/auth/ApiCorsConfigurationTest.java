@@ -1,4 +1,4 @@
-package com.professionull.presoma.config;
+package com.professionull.presoma.auth;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,8 +14,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
-import com.professionull.presoma.auth.AuthController;
-import com.professionull.presoma.auth.AuthService;
+import com.professionull.presoma.config.ApiCorsConfiguration;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -31,6 +30,8 @@ class ApiCorsConfigurationTest {
 
     @MockitoBean
     private AuthService auth;
+    @MockitoBean
+    private RefreshSessions refreshSessions;
 
     private MockMvc mvc;
 
