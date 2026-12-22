@@ -7,6 +7,7 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import com.professionull.presoma.api.ApiExceptionHandler;
 import com.professionull.presoma.contracts.ContractQueryController;
+import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
@@ -14,8 +15,11 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.RequestBuilder;
@@ -35,12 +39,15 @@ class AuthHttpTest {
 
     @BeforeEach
     void setUp() {
-        db = JdbcClient.create(new DriverManagerDataSource(
-                "jdbc:h2:mem:" + member + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1"));
+        var source = new DriverManagerDataSource(
+                "jdbc:h2:mem:" + member + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        db = JdbcClient.create(source);
         db.sql("""
-                CREATE TABLE users (id UUID, email VARCHAR, nickname VARCHAR, password_hash VARCHAR,
+                CREATE TABLE users (id UUID PRIMARY KEY, email VARCHAR, nickname VARCHAR, password_hash VARCHAR,
                     status VARCHAR DEFAULT 'ACTIVE', deleted_at TIMESTAMP, last_login_at TIMESTAMP, updated_at TIMESTAMP)
                 """).update();
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__create_refresh_sessions.sql"))
+                .execute(source);
         db.sql("INSERT INTO users(id, nickname) VALUES (?, ?)").params(member, "테스트").update();
         db.sql("""
                 CREATE TABLE consent_documents (id UUID, document_type VARCHAR, version VARCHAR,
@@ -50,7 +57,8 @@ class AuthHttpTest {
         var tokens = new JwtAccessTokens(SECRET);
         bearer = "Bearer " + tokens.issue(member);
         var auth = new AuthService(db, tokens);
-        mvc = MockMvcBuilders.standaloneSetup(new AuthController(auth), new ContractQueryController(auth, db, json))
+        mvc = MockMvcBuilders.standaloneSetup(new AuthController(auth, new RefreshSessions(db, tokens)),
+                        new ContractQueryController(auth, db, json))
                 .setControllerAdvice(new ApiExceptionHandler()).build();
     }
 
@@ -81,6 +89,82 @@ class AuthHttpTest {
         assertError(post("/api/v1/sessions").contentType("text/plain").content("test"), 415, "UNSUPPORTED_MEDIA_TYPE");
         assertError(get("/api/v1/sessions"), 405, "METHOD_NOT_ALLOWED");
         assertError(get("/api/v1/unknown"), 404, "NOT_FOUND");
+    }
+
+    @Test
+    void refreshRotatesAndRejectsReplay() throws Exception {
+        var login = loginWithRefreshCookie();
+        var sessionId = json.readTree(login.getContentAsByteArray()).at("/data/sessionId").asString();
+        var issued = refreshCookie(login);
+        var renewed = mvc.perform(sessionRequest("refresh", sessionId, issued)).andReturn().getResponse();
+        assertEquals(200, renewed.getStatus());
+        var rotated = refreshCookie(renewed);
+        assertNotEquals(issued.getValue(), rotated.getValue());
+        assertNotEquals(json.readTree(login.getContentAsByteArray()).at("/data/accessToken").asString(),
+                json.readTree(renewed.getContentAsByteArray()).at("/data/accessToken").asString());
+        assertError(sessionRequest("refresh", sessionId, issued), 401, "INVALID_TOKEN");
+        assertError(sessionRequest("refresh", sessionId, rotated), 401, "INVALID_TOKEN");
+    }
+
+    @Test
+    void refreshRequiresMatchingSessionAndStopsAfterLogoutOrExpiry() throws Exception {
+        var login = loginWithRefreshCookie();
+        var sessionId = json.readTree(login.getContentAsByteArray()).at("/data/sessionId").asString();
+        var issued = refreshCookie(login);
+        assertError(sessionRequest("refresh", UUID.randomUUID().toString(), issued), 401, "INVALID_TOKEN");
+        var logout = mvc.perform(sessionRequest("logout", sessionId, issued)).andReturn().getResponse();
+        assertEquals(204, logout.getStatus());
+        assertTrue(logout.getHeader("Set-Cookie").contains("Max-Age=0"));
+        assertError(sessionRequest("refresh", sessionId, issued), 401, "INVALID_TOKEN");
+
+        var nextLogin = loginWithRefreshCookie();
+        var nextSessionId = json.readTree(nextLogin.getContentAsByteArray()).at("/data/sessionId").asString();
+        db.sql("UPDATE refresh_sessions SET expires_at = CURRENT_TIMESTAMP WHERE id = ?")
+                .param(UUID.fromString(nextSessionId)).update();
+        assertError(sessionRequest("refresh", nextSessionId, refreshCookie(nextLogin)), 401, "INVALID_TOKEN");
+    }
+
+    @Test
+    void newLoginReplacesThePreviousBrowserSession() throws Exception {
+        var login = loginWithRefreshCookie();
+        var previousId = json.readTree(login.getContentAsByteArray()).at("/data/sessionId").asString();
+        var previousCookie = refreshCookie(login);
+        var nextLogin = mvc.perform(post("/api/v1/sessions").cookie(previousCookie)
+                .contentType("application/json")
+                .content("{\"email\":\"member@example.invalid\",\"password\":\"correct123\"}"))
+                .andReturn().getResponse();
+        assertEquals(201, nextLogin.getStatus());
+        var nextId = json.readTree(nextLogin.getContentAsByteArray()).at("/data/sessionId").asString();
+        assertNotEquals(previousId, nextId);
+        assertError(sessionRequest("refresh", previousId, previousCookie), 401, "INVALID_TOKEN");
+        assertEquals(200, mvc.perform(sessionRequest("refresh", nextId, refreshCookie(nextLogin)))
+                .andReturn().getResponse().getStatus());
+    }
+
+    private MockHttpServletResponse loginWithRefreshCookie() throws Exception {
+        db.sql("UPDATE users SET email = ?, password_hash = ? WHERE id = ?")
+                .params("member@example.invalid", new BCryptPasswordEncoder().encode("correct123"), member).update();
+        var response = mvc.perform(post("/api/v1/sessions").contentType("application/json")
+                .content("{\"email\":\"member@example.invalid\",\"password\":\"correct123\"}"))
+                .andReturn().getResponse();
+        assertEquals(201, response.getStatus());
+        return response;
+    }
+
+    private Cookie refreshCookie(MockHttpServletResponse response) {
+        var header = response.getHeader("Set-Cookie");
+        assertNotNull(header);
+        assertTrue(header.contains("HttpOnly"));
+        assertTrue(header.contains("Secure"));
+        assertTrue(header.contains("SameSite=Strict"));
+        var cookie = response.getCookie("jipsa_refresh");
+        assertNotNull(cookie);
+        return cookie;
+    }
+
+    private RequestBuilder sessionRequest(String action, String sessionId, Cookie cookie) {
+        return post("/api/v1/sessions/" + action).cookie(cookie).contentType("application/json")
+                .content("{\"sessionId\":\"" + sessionId + "\"}");
     }
 
     @Test
