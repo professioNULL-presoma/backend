@@ -119,7 +119,8 @@ class AuthHttpTest {
 
         var nextLogin = loginWithRefreshCookie();
         var nextSessionId = json.readTree(nextLogin.getContentAsByteArray()).at("/data/sessionId").asString();
-        db.sql("UPDATE refresh_sessions SET expires_at = CURRENT_TIMESTAMP WHERE id = ?")
+        // DB와 JVM 시계의 정밀도가 달라도 만료된 세션으로 검증한다.
+        db.sql("UPDATE refresh_sessions SET expires_at = CURRENT_TIMESTAMP - INTERVAL '1' MINUTE WHERE id = ?")
                 .param(UUID.fromString(nextSessionId)).update();
         assertError(sessionRequest("refresh", nextSessionId, refreshCookie(nextLogin)), 401, "INVALID_TOKEN");
     }
