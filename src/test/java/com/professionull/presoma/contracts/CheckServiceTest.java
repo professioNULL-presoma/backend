@@ -1,0 +1,109 @@
+package com.professionull.presoma.contracts;
+
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import com.zaxxer.hikari.HikariDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class CheckServiceTest {
+    final ObjectMapper json = new ObjectMapper();
+    final UUID owner = UUID.randomUUID(), upload = UUID.randomUUID();
+    final CheckController.Input input = new CheckController.Input(upload, "가상 주소", 100L, 0L,
+            LocalDate.of(2026, 12, 1), Map.of("contract_party", true));
+    static final String RESPONSE = """
+            {"address":"가상 주소","items":[{"id":"title_restriction","status":"missing","passed":null}],
+            "score":{"checked":0,"passed":0,"missing":11},"grade":"확인 필요"}
+            """;
+    final HikariDataSource source = new HikariDataSource();
+    CheckService service;
+    JdbcClient db;
+    volatile boolean broken;
+
+    @BeforeEach
+    void setup() {
+        source.setJdbcUrl("jdbc:h2:mem:" + owner + ";MODE=PostgreSQL");
+        db = JdbcClient.create(source);
+        db.sql("CREATE TABLE users(id UUID PRIMARY KEY)").update();
+        db.sql("""
+                CREATE TABLE uploads(id UUID PRIMARY KEY, user_id UUID, status VARCHAR, updated_at TIMESTAMP,
+                consent_document_id UUID, expires_at TIMESTAMP WITH TIME ZONE, storage_bucket VARCHAR, object_key VARCHAR,
+                object_url VARCHAR, display_name VARCHAR, file_type VARCHAR, file_size_bytes BIGINT, deleted_at TIMESTAMP)
+                """).update();
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__registry_checks.sql")).execute(source);
+        db.sql("INSERT INTO users VALUES(?)").param(owner).update();
+        db.sql("""
+                INSERT INTO uploads(id,user_id,status,consent_document_id,expires_at,storage_bucket,object_key,file_type,file_size_bytes)
+                VALUES(?,?,'ISSUED',?,?,'bucket','verified-key','application/pdf',100)
+                """).params(upload, owner, UUID.randomUUID(), OffsetDateTime.now().plusMinutes(5)).update();
+        UploadStorage storage = mock(UploadStorage.class);
+        var uploads = new ContractUploadService(db, storage, null) {
+            @Override UUID validateConsent(Set<UUID> ids) { return ids.iterator().next(); }
+        };
+        var engine = new CheckEngine("", json) {
+            @Override void requireConfigured() {}
+            @Override JsonNode run(Map<String,Object> body) {
+                if (!"verified-key".equals(body.get("registry_s3_key"))) throw new IllegalArgumentException();
+                return validate(json.readTree(broken ? RESPONSE.replace("null", "true") : RESPONSE));
+            }
+        };
+        service = new CheckService(db, new DataSourceTransactionManager(source), uploads, storage, engine, json);
+    }
+
+    @AfterEach
+    void close() { if (service != null) service.close(); source.close(); }
+
+    private CheckService.Detail finish(UUID id) throws Exception {
+        for (int i = 0; i < 100; i++) {
+            var detail = service.get(owner, id);
+            if (!"PROCESSING".equals(detail.status())) return detail;
+            Thread.sleep(20);
+        }
+        throw new AssertionError("job did not finish");
+    }
+
+    @Test void savesOnceAndScopesByUser() throws Exception {
+        UUID other = UUID.randomUUID();
+        assertThrows(UploadException.class, () -> service.submit(other, input));
+        var id = service.submit(owner, input).checkId();
+        assertEquals(id, service.submit(owner, input).checkId());
+        var detail = finish(id);
+        assertEquals("COMPLETED", detail.status());
+        assertFalse(detail.result().has("address"));
+        assertEquals(1, service.history(owner, 0, 10).items().size());
+        assertTrue(service.history(other, 0, 10).items().isEmpty());
+        assertThrows(UploadException.class, () -> service.get(other, id));
+        var changed = new CheckController.Input(upload, "다른 주소", 100L, 0L, input.contractDate(), Map.of());
+        assertEquals(409, assertThrows(UploadException.class, () -> service.submit(owner, changed)).status().value());
+    }
+
+    @Test void invalidEngineResultNeverPasses() throws Exception {
+        broken = true;
+        var result = finish(service.submit(owner, input).checkId());
+        assertEquals("FAILED", result.status());
+        assertNull(result.result());
+        assertEquals("CHECK_FAILED", result.failure().get("code"));
+    }
+
+    @Test void mapsRequestAndRejectsUnknownKeys() {
+        var payload = CheckService.payload(input);
+        assertEquals("2026-12-01", payload.get("contract_date"));
+        assertEquals(input.userChecks(), payload.get("user_checks"));
+        var invalid = new CheckController.Input(upload, "예시", 1L, 0L, input.contractDate(), Map.of("unknown", true));
+        assertThrows(UploadException.class, () -> CheckService.payload(invalid));
+    }
+
+    @Test void rejectsInflatedScore() {
+        assertThrows(IllegalArgumentException.class, () ->
+                CheckEngine.validate(json.readTree(RESPONSE.replace("\"passed\":0", "\"passed\":1"))));
+    }
+}

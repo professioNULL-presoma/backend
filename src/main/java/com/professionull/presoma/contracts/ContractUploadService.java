@@ -210,7 +210,7 @@ class ContractUploadService {
         }
     }
 
-    private Map<UUID, IssuedUpload> lockUploads(UUID userId, List<UUID> ids) {
+    Map<UUID, IssuedUpload> lockUploads(UUID userId, List<UUID> ids) {
         return db.sql("""
                 SELECT id, consent_document_id, status, expires_at, storage_bucket, object_key, object_url,
                        display_name, file_type, file_size_bytes
@@ -272,7 +272,7 @@ class ContractUploadService {
         return new Receipt(prior, true);
     }
 
-    private UUID validateConsent(Set<UUID> consentIds) {
+    UUID validateConsent(Set<UUID> consentIds) {
         Map<String, UUID> current = db.sql("""
                 SELECT DISTINCT ON (document_type) document_type, id
                 FROM consent_documents
@@ -324,7 +324,7 @@ class ContractUploadService {
 
     record OcrRequested(UUID contractId, UUID attemptId, int fileCount) {}
 
-    private record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
+    record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
                                 String objectKey, String objectUrl, String displayName, String fileType,
                                 long fileSizeBytes) {}
 }
