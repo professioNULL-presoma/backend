@@ -21,7 +21,7 @@ class CheckController {
     }
 
     record Input(UUID uploadId, String address, Long deposit, Long monthlyRent,
-                 LocalDate contractDate, Map<String, Boolean> userChecks) {}
+                 LocalDate contractDate, Map<String, Boolean> userChecks, Long otherDeposits) {}
 
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)

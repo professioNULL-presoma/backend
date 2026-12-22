@@ -19,10 +19,10 @@ class CheckServiceTest {
     final ObjectMapper json = new ObjectMapper();
     final UUID owner = UUID.randomUUID(), upload = UUID.randomUUID();
     final CheckController.Input input = new CheckController.Input(upload, "가상 주소", 100L, 0L,
-            LocalDate.of(2026, 12, 1), Map.of("contract_party", true));
+            LocalDate.of(2026, 12, 1), Map.of("contract_party", true), null);
     static final String RESPONSE = """
             {"address":"가상 주소","items":[{"id":"title_restriction","status":"missing","passed":null}],
-            "score":{"checked":0,"passed":0,"missing":11},"grade":"확인 필요"}
+            "score":{"checked":0,"passed":0,"missing":11},"grade":null,"registry_viewed_on":"2026-11-10"}
             """;
     final HikariDataSource source = new HikariDataSource();
     CheckService service;
@@ -55,7 +55,7 @@ class CheckServiceTest {
         var engine = new CheckEngine("", json) {
             @Override void requireConfigured() {}
             @Override JsonNode run(Map<String,Object> body) {
-                if (!"verified-key".equals(body.get("registry_s3_key"))) throw new IllegalArgumentException();
+                if (body.containsKey("registry_s3_key") && !"verified-key".equals(body.get("registry_s3_key"))) throw new IllegalArgumentException();
                 return validate(json.readTree(broken ? RESPONSE.replace("null", "true") : RESPONSE));
             }
         };
@@ -83,10 +83,11 @@ class CheckServiceTest {
         assertEquals("COMPLETED", detail.status());
         verify(storage, timeout(1000).times(1)).removeRegistryCopy(copy);
         assertFalse(detail.result().has("address"));
+        assertEquals("2026-11-10", detail.result().path("registry_viewed_on").asString());
         assertEquals(1, service.history(owner, 0, 10).items().size());
         assertTrue(service.history(other, 0, 10).items().isEmpty());
         assertThrows(UploadException.class, () -> service.get(other, id));
-        var changed = new CheckController.Input(upload, "다른 주소", 100L, 0L, input.contractDate(), Map.of());
+        var changed = new CheckController.Input(upload, "다른 주소", 100L, 0L, input.contractDate(), Map.of(), null);
         assertEquals(409, assertThrows(UploadException.class, () -> service.submit(owner, changed)).status().value());
     }
 
@@ -103,7 +104,7 @@ class CheckServiceTest {
         var payload = CheckService.payload(input);
         assertEquals("2026-12-01", payload.get("contract_date"));
         assertEquals(input.userChecks(), payload.get("user_checks"));
-        var invalid = new CheckController.Input(upload, "예시", 1L, 0L, input.contractDate(), Map.of("unknown", true));
+        var invalid = new CheckController.Input(upload, "예시", 1L, 0L, input.contractDate(), Map.of("unknown", true), null);
         assertThrows(UploadException.class, () -> CheckService.payload(invalid));
     }
 
@@ -174,5 +175,29 @@ class CheckServiceTest {
         cleanup.sweep();
         verify(storage).deleteExpired(old);
         assertEquals(id, service.submit(owner, input).checkId());
+    }
+
+    @Test void noUploadProducesBasicResultWithoutStorage() throws Exception {
+        var basic = new CheckController.Input(null, "가상 주소", 1L, 0L, input.contractDate(), null, 0L);
+        assertEquals(0L, CheckService.payload(basic).get("other_deposits"));
+        assertFalse(CheckService.payload(input).containsKey("other_deposits"));
+        var detail = finish(service.submit(owner, basic).checkId());
+        assertEquals("COMPLETED", detail.status());
+        assertTrue(detail.result().path("grade").isNull());
+        verifyNoInteractions(storage);
+        var invalid = new CheckController.Input(null, "가상 주소", 1L, 0L, input.contractDate(), null, -1L);
+        assertThrows(UploadException.class, () -> service.submit(owner, invalid));
+    }
+
+    @Test void validatesGradeAgainstRegistryCoverage() {
+        var checked = RESPONSE.replace("\"missing\",\"passed\":null", "\"checked\",\"passed\":true")
+                .replace("\"checked\":0,\"passed\":0,\"missing\":11", "\"checked\":1,\"passed\":1,\"missing\":10");
+        assertThrows(IllegalArgumentException.class, () -> CheckEngine.validate(json.readTree(checked)));
+        var graded = checked.replace("\"grade\":null", "\"grade\":\"확인 필요\"");
+        assertEquals("확인 필요", CheckEngine.validate(json.readTree(graded)).path("grade").asString());
+        assertThrows(IllegalArgumentException.class, () ->
+                CheckEngine.validate(json.readTree(RESPONSE.replace("\"grade\":null,", ""))));
+        assertThrows(IllegalArgumentException.class, () ->
+                CheckEngine.validate(json.readTree(graded.replace("title_restriction", "illegal_building"))));
     }
 }

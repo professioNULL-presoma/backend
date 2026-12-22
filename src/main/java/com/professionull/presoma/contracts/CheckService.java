@@ -53,12 +53,15 @@ class CheckService {
     }
 
     static Map<String, Object> payload(CheckController.Input req) {
-        if (req.uploadId() == null || req.address() == null || req.address().isBlank() || req.address().length() > 500
+        if (req.address() == null || req.address().isBlank() || req.address().length() > 500
                 || req.deposit() == null || req.deposit() < 0 || req.monthlyRent() == null || req.monthlyRent() < 0
                 || req.contractDate() == null || (req.userChecks() != null && !KEYS.containsAll(req.userChecks().keySet()))) {
             throw UploadException.invalid("check", "파일과 계약 조건, 확인 항목을 확인해 주세요.");
         }
+        if (req.otherDeposits() != null && req.otherDeposits() < 0)
+            throw UploadException.invalid("otherDeposits", "다른 임차인 보증금은 0원 이상이어야 합니다.");
         Map<String, Object> body = new TreeMap<>();
+        if (req.otherDeposits() != null) body.put("other_deposits", req.otherDeposits());
         body.put("address", req.address().strip());
         body.put("deposit", req.deposit());
         body.put("monthly_rent", req.monthlyRent());
@@ -81,13 +84,13 @@ class CheckService {
         var hash = fingerprint(body);
         // Dispatch only after the upload lock and insert have committed.
         Job job = tx.execute(s -> claim(user, req.uploadId(), hash));
-        if (job.copy() != null) {
-            body.put("registry_s3_key", job.copy().objectKey());
+        if (req.uploadId() == null || job.copy() != null) {
+            if (job.copy() != null) body.put("registry_s3_key", job.copy().objectKey());
             UUID id = job.receipt().checkId();
             try {
                 workers.execute(() -> process(id, body, job.copy()));
             } catch (RejectedExecutionException ex) {
-                storage.removeRegistryCopy(job.copy());
+                if (job.copy() != null) storage.removeRegistryCopy(job.copy());
                 fail(id);
                 return new Receipt(id, "FAILED");
             }
@@ -96,6 +99,13 @@ class CheckService {
     }
 
     private Job claim(UUID user, UUID uploadId, String hash) {
+        if (uploadId == null) {
+            engine.requireConfigured();
+            UUID id = UUID.randomUUID();
+            db.sql("INSERT INTO registry_checks(id,user_id,input_hash,status) VALUES(?,?,?,'PROCESSING')")
+                    .params(id, user, hash).update();
+            return new Job(new Receipt(id, "PROCESSING"), null);
+        }
         var file = uploads.lockUploads(user, List.of(uploadId)).get(uploadId);
         if (file == null) throw notFound();
         if ("CONSUMED".equals(file.status())) {
@@ -127,7 +137,7 @@ class CheckService {
         } catch (RuntimeException ex) {
             fail(id);
         } finally {
-            storage.removeRegistryCopy(copy);
+            if (copy != null) storage.removeRegistryCopy(copy);
         }
     }
 

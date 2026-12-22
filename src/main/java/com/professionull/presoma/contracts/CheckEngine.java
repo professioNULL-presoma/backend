@@ -13,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
 @Component
 @Profile("postgres")
 class CheckEngine {
+    private static final Set<String> REGISTRY = Set.of("prior_mortgage", "title_restriction", "recent_transfer");
     private static final Set<String> INFO = Set.of("priority_repayment", "balance_day_registry");
     private static final Set<String> SCORED = Set.of("jeonse_ratio", "guarantee_insurance", "senior_debt_ratio",
             "prior_mortgage", "title_restriction", "recent_transfer", "illegal_building", "contract_party",
@@ -39,7 +40,7 @@ class CheckEngine {
 
     static JsonNode validate(JsonNode data) {
         require(data != null && data.isObject() && data.path("items").isArray() && !data.path("items").isEmpty());
-        require(Set.of("확인 양호", "주의", "확인 필요").contains(data.path("grade").asString("")));
+        boolean registryChecked = false;
         var seen = new HashSet<String>();
         int checked = 0, passed = 0, missing = SCORED.size();
         for (var item : data.path("items")) {
@@ -52,6 +53,7 @@ class CheckEngine {
                 require(flag.isNull());
             } else if ("checked".equals(status)) {
                 require(flag.isBoolean());
+                registryChecked |= REGISTRY.contains(id);
                 checked++;
                 missing--;
                 if (flag.asBoolean()) passed++;
@@ -60,11 +62,19 @@ class CheckEngine {
 
             }
         }
+        var grade = data.path("grade");
+        require(registryChecked ? Set.of("확인 양호", "주의", "확인 필요").contains(grade.asString(""))
+                : grade.isNull());
+        var viewed = data.get("registry_viewed_on");
+        if (viewed != null && !viewed.isNull()) {
+            require(viewed.isString());
+            java.time.LocalDate.parse(viewed.asString());
+        }
         JsonNode score = data.path("score");
         require(count(score, "checked", checked) && count(score, "passed", passed) && count(score, "missing", missing));
         // Do not persist the engine's address echo or request metadata.
         var result = data.deepCopy();
-        ((tools.jackson.databind.node.ObjectNode) result).retain("items", "grade", "score", "notice", "disclaimer", "engine_version");
+        ((tools.jackson.databind.node.ObjectNode) result).retain("items", "grade", "score", "notice", "disclaimer", "engine_version", "registry_viewed_on");
         return result;
     }
 
