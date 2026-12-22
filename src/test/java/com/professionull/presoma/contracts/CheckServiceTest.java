@@ -28,6 +28,9 @@ class CheckServiceTest {
     CheckService service;
     JdbcClient db;
     volatile boolean broken;
+    final UploadStorage storage = mock(UploadStorage.class);
+    final UploadStorage.CleanupObject copy = new UploadStorage.CleanupObject(
+            "bucket", "verified-key", "test-etag", java.time.Instant.now());
 
     @BeforeEach
     void setup() {
@@ -45,7 +48,7 @@ class CheckServiceTest {
                 INSERT INTO uploads(id,user_id,status,consent_document_id,expires_at,storage_bucket,object_key,file_type,file_size_bytes)
                 VALUES(?,?,'ISSUED',?,?,'bucket','verified-key','application/pdf',100)
                 """).params(upload, owner, UUID.randomUUID(), OffsetDateTime.now().plusMinutes(5)).update();
-        UploadStorage storage = mock(UploadStorage.class);
+        when(storage.verifyRegistry("bucket", "verified-key", 100L)).thenReturn(copy);
         var uploads = new ContractUploadService(db, storage, null) {
             @Override UUID validateConsent(Set<UUID> ids) { return ids.iterator().next(); }
         };
@@ -78,6 +81,7 @@ class CheckServiceTest {
         assertEquals(id, service.submit(owner, input).checkId());
         var detail = finish(id);
         assertEquals("COMPLETED", detail.status());
+        verify(storage, timeout(1000).times(1)).removeRegistryCopy(copy);
         assertFalse(detail.result().has("address"));
         assertEquals(1, service.history(owner, 0, 10).items().size());
         assertTrue(service.history(other, 0, 10).items().isEmpty());
@@ -90,6 +94,7 @@ class CheckServiceTest {
         broken = true;
         var result = finish(service.submit(owner, input).checkId());
         assertEquals("FAILED", result.status());
+        verify(storage, timeout(1000)).removeRegistryCopy(copy);
         assertNull(result.result());
         assertEquals("CHECK_FAILED", result.failure().get("code"));
     }
@@ -105,5 +110,69 @@ class CheckServiceTest {
     @Test void rejectsInflatedScore() {
         assertThrows(IllegalArgumentException.class, () ->
                 CheckEngine.validate(json.readTree(RESPONSE.replace("\"passed\":0", "\"passed\":1"))));
+    }
+
+    @Test void rejectedQueueRemovesFile() {
+        service.close();
+        assertEquals("FAILED", service.submit(owner, input).status());
+        verify(storage).removeRegistryCopy(copy);
+    }
+
+    @Test void refusedFileDoesNotCreateAnalysis() {
+        when(storage.verifyRegistry("bucket", "verified-key", 100L))
+                .thenThrow(UploadException.invalidFile("REGISTRY_MASKING_REQUIRED", "마스킹 필요"));
+        assertEquals(422, assertThrows(UploadException.class, () -> service.submit(owner, input)).status().value());
+        assertTrue(service.history(owner, 0, 10).items().isEmpty());
+    }
+
+    private static byte[] pdf(String... pages) throws Exception {
+        try (var doc = new org.apache.pdfbox.pdmodel.PDDocument()) {
+            var font = new org.apache.pdfbox.pdmodel.font.PDType1Font(
+                    org.apache.pdfbox.pdmodel.font.Standard14Fonts.FontName.HELVETICA);
+            for (String line : pages) {
+                var page = new org.apache.pdfbox.pdmodel.PDPage();
+                doc.addPage(page);
+                try (var stream = new org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(font, 12);
+                    stream.newLineAtOffset(30, 700);
+                    stream.showText(line);
+                    stream.endText();
+                }
+            }
+            var out = new java.io.ByteArrayOutputStream();
+            doc.save(out);
+            return out.toByteArray();
+        }
+    }
+
+    @Test void registryMaskingOnEveryPage() throws Exception {
+        for (String join : List.of("-", "", " - ")) {
+            var data = pdf("example", "1 990231" + join + "1000000 2");
+            var error = assertThrows(UploadException.class, () -> ContractFileFormat.verifyRegistry(data));
+            assertEquals("REGISTRY_MASKING_REQUIRED", error.code());
+            assertFalse(error.getMessage().contains("990231"));
+            ContractFileFormat.verify(ContractUploadService.PDF, data);
+        }
+        ContractFileFormat.verifyRegistry(pdf("test 990231-1******", "12345678901234"));
+        assertEquals("REGISTRY_TEXT_REQUIRED", assertThrows(UploadException.class,
+                () -> ContractFileFormat.verifyRegistry(pdf("example", ""))).code());
+    }
+
+    @Test void retryOnlyCleansRegistryUploadsAndPreservesDuplicateReceipt() throws Exception {
+        db.sql("CREATE TABLE contract_files(upload_id UUID)").update();
+        var id = service.submit(owner, input).checkId();
+        assertEquals("COMPLETED", finish(id).status());
+        db.sql("UPDATE uploads SET expires_at=?").param(OffsetDateTime.now().minusHours(1)).update();
+        var old = new UploadStorage.CleanupObject("bucket", "verified-key", "etag", java.time.Instant.EPOCH);
+        var cleanup = new ExpiredUploadCleanup(db, storage, "PT15M");
+        when(storage.cleanupCandidates()).thenAnswer(call -> java.util.stream.Stream.of(old));
+        db.sql("INSERT INTO contract_files VALUES(?)").param(upload).update();
+        cleanup.sweep();
+        verify(storage, never()).deleteExpired(any());
+        db.sql("DELETE FROM contract_files").update();
+        cleanup.sweep();
+        verify(storage).deleteExpired(old);
+        assertEquals(id, service.submit(owner, input).checkId());
     }
 }

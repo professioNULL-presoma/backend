@@ -46,7 +46,7 @@ class CheckService {
     record Detail(UUID checkId, String status, JsonNode result, Map<String, String> failure) {}
     record Summary(UUID checkId, String status, OffsetDateTime createdAt) {}
     record History(List<Summary> items, int page, int size, boolean hasNext) {}
-    private record Job(Receipt receipt, String key) {}
+    private record Job(Receipt receipt, UploadStorage.CleanupObject copy) {}
 
     private static UploadException notFound() {
         return new UploadException(HttpStatus.NOT_FOUND, "NOT_FOUND", "요청한 자료를 찾을 수 없어요.");
@@ -81,12 +81,13 @@ class CheckService {
         var hash = fingerprint(body);
         // Dispatch only after the upload lock and insert have committed.
         Job job = tx.execute(s -> claim(user, req.uploadId(), hash));
-        if (job.key() != null) {
-            body.put("registry_s3_key", job.key());
+        if (job.copy() != null) {
+            body.put("registry_s3_key", job.copy().objectKey());
             UUID id = job.receipt().checkId();
             try {
-                workers.execute(() -> process(id, body));
+                workers.execute(() -> process(id, body, job.copy()));
             } catch (RejectedExecutionException ex) {
+                storage.removeRegistryCopy(job.copy());
                 fail(id);
                 return new Receipt(id, "FAILED");
             }
@@ -110,21 +111,23 @@ class CheckService {
         if (file.bucket() == null || file.objectKey().isBlank()) throw UploadException.notReady();
         engine.requireConfigured();
         uploads.validateConsent(Set.of(file.consentId()));
-        storage.verify(file.bucket(), file.objectKey(), file.fileType(), file.fileSizeBytes());
+        var copy = storage.verifyRegistry(file.bucket(), file.objectKey(), file.fileSizeBytes());
         UUID id = UUID.randomUUID();
         db.sql("INSERT INTO registry_checks(id,user_id,upload_id,input_hash,status) VALUES(?,?,?,?,'PROCESSING')")
                 .params(id, user, uploadId, hash).update();
         db.sql("UPDATE uploads SET status='CONSUMED',updated_at=CURRENT_TIMESTAMP WHERE id=?").param(uploadId).update();
-        return new Job(new Receipt(id, "PROCESSING"), file.objectKey());
+        return new Job(new Receipt(id, "PROCESSING"), copy);
     }
 
-    private void process(UUID id, Map<String, Object> body) {
+    private void process(UUID id, Map<String, Object> body, UploadStorage.CleanupObject copy) {
         try {
             String result = json.writeValueAsString(engine.run(body));
             db.sql("UPDATE registry_checks SET status='COMPLETED',result=? WHERE id=? AND status='PROCESSING'")
                     .params(result, id).update();
         } catch (RuntimeException ex) {
             fail(id);
+        } finally {
+            storage.removeRegistryCopy(copy);
         }
     }
 

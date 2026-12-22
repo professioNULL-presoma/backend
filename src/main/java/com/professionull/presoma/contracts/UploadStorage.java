@@ -152,12 +152,23 @@ class UploadStorage {
     }
 
     void verify(String issuedBucket, String key, String contentType, long expectedSize) {
+        verifyObject(issuedBucket, key, contentType, expectedSize, false);
+    }
+
+    CleanupObject verifyRegistry(String issuedBucket, String key, long expectedSize) {
+        return verifyObject(issuedBucket, key, ContractUploadService.PDF, expectedSize, true);
+    }
+
+    private CleanupObject verifyObject(String issuedBucket, String key, String contentType,
+                                       long expectedSize, boolean registry) {
         if (!bucket.equals(issuedBucket) || !key.startsWith(prefix)) {
             throw UploadException.conflict("UPLOAD_MISMATCH", "발급된 업로드 정보를 확인해 주세요.");
         }
+        CleanupObject copy;
         byte[] data;
         try (ResponseInputStream<GetObjectResponse> object =
                      s3.getObject(request -> request.bucket(issuedBucket).key(key))) {
+            copy = new CleanupObject(issuedBucket, key, object.response().eTag(), object.response().lastModified());
             Long length = object.response().contentLength();
             if (length == null || length > ContractUploadService.MAX_FILE_BYTES) {
                 object.abort();
@@ -185,7 +196,26 @@ class UploadStorage {
         if (data.length != expectedSize) {
             throw mismatchedSize();
         }
-        ContractFileFormat.verify(contentType, data);
+        if (registry) {
+            try {
+                ContractFileFormat.verifyRegistry(data);
+            } catch (RuntimeException rejected) {
+                removeRegistryCopy(copy);
+                throw rejected;
+            }
+        } else {
+            ContractFileFormat.verify(contentType, data);
+        }
+        return copy;
+    }
+
+    void removeRegistryCopy(CleanupObject copy) {
+        try {
+            deleteExpired(copy);
+        } catch (RuntimeException error) {
+            // Never log object keys or override the analysis outcome on cleanup failure.
+            log.warn("Registry copy cleanup failed ({})", error.getClass().getSimpleName());
+        }
     }
 
     // S3 can mask missing keys as 403 when GetObject cannot determine bucket listing permission.

@@ -57,7 +57,9 @@ class ExpiredUploadCleanup {
                   AND u.status IN ('ISSUED', 'EXPIRED')
                   AND NOT EXISTS (SELECT 1 FROM contract_files f WHERE f.upload_id = u.id)
                 """).param("bucket", object.bucket()).param("key", object.objectKey()).update();
-        if (expired == 0) {
+        // Retry interrupted registry cleanup without changing CONSUMED (needed for idempotent requests).
+        // The shared upload prefix also contains contracts. Never sweep those by age alone.
+        if (expired == 0 && !staleRegistryCopy(object)) {
             return;
         }
         try {
@@ -65,5 +67,18 @@ class ExpiredUploadCleanup {
         } catch (SdkException exception) {
             log.warn("Could not remove an expired upload; will retry ({})", exception.getClass().getSimpleName());
         }
+    }
+
+    private boolean staleRegistryCopy(UploadStorage.CleanupObject object) {
+        return db.sql("""
+                SELECT EXISTS (
+                    SELECT 1 FROM uploads u JOIN registry_checks r ON r.upload_id = u.id
+                    WHERE u.storage_bucket = :bucket AND u.object_key = :key
+                      AND u.status = 'CONSUMED' AND u.expires_at < CURRENT_TIMESTAMP
+                      AND (r.status IN ('COMPLETED','FAILED') OR r.created_at < :cutoff)
+                      AND NOT EXISTS (SELECT 1 FROM contract_files f WHERE f.upload_id = u.id)
+                )
+                """).param("bucket", object.bucket()).param("key", object.objectKey())
+                .param("cutoff", java.time.OffsetDateTime.now().minusDays(1)).query(Boolean.class).single();
     }
 }
