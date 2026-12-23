@@ -48,6 +48,18 @@ class ContractUploadService {
 
     @Transactional
     public UploadGrant issue(UUID userId, UploadRequest request) {
+        return issue(userId, request, false);
+    }
+
+    @Transactional
+    public UploadGrant issueRegistry(UUID userId, UploadRequest request) {
+        if (!PDF.equals(request.fileType())) {
+            throw UploadException.invalid("fileType", "등기부는 마스킹된 PDF만 올릴 수 있어요.");
+        }
+        return issue(userId, request, true);
+    }
+
+    private UploadGrant issue(UUID userId, UploadRequest request, boolean registry) {
         String name = request.displayName() == null ? "" : request.displayName().strip();
         if (name.isEmpty() || name.length() > 255 || name.chars().anyMatch(Character::isISOControl)) {
             throw UploadException.invalid("displayName", "파일명을 확인해 주세요.");
@@ -72,7 +84,7 @@ class ContractUploadService {
         validateConsent(Set.of(request.consentDocumentId()));
 
         UUID id = UUID.randomUUID();
-        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes(), request.checksumSha256());
+        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes(), request.checksumSha256(), registry);
         db.sql("""
                 INSERT INTO uploads (id, user_id, consent_document_id, agreed_at, object_key, display_name,
                                      file_type, file_size_bytes, expires_at, storage_bucket, object_url)

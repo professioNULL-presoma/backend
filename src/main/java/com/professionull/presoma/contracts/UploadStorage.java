@@ -83,7 +83,18 @@ class UploadStorage {
         uploadEndpoint = browserEndpoint.replaceFirst("/+$", "");
     }
 
-    SignedGrant sign(UUID id, String contentType, long fileSize, String checksum) {
+    static String uploadKey(String prefix, UUID id, boolean registry) {
+        return prefix + (registry ? "registry/" : "") + id;
+    }
+
+    static boolean matchesPurpose(String prefix, String key, boolean registry) {
+        String base = prefix + (registry ? "registry/" : "");
+        if (key == null || !key.startsWith(base)) return false;
+        String leaf = key.substring(base.length());
+        return !leaf.isBlank() && !leaf.contains("/");
+    }
+
+    SignedGrant sign(UUID id, String contentType, long fileSize, String checksum, boolean registry) {
         if (bucket.isBlank()) {
             throw UploadException.unavailable();
         }
@@ -94,7 +105,7 @@ class UploadStorage {
         Instant expires = now.plus(GRANT_DURATION);
         String timestamp = SIGNING_TIME.format(now);
         String date = timestamp.substring(0, 8);
-        String key = prefix + id;
+        String key = uploadKey(prefix, id, registry);
         try {
             AwsCredentials identity = credentials.resolveCredentials();
             Map<String, String> fields = new LinkedHashMap<>();
@@ -161,7 +172,7 @@ class UploadStorage {
 
     private CleanupObject verifyObject(String issuedBucket, String key, String contentType,
                                        long expectedSize, boolean registry) {
-        if (!bucket.equals(issuedBucket) || !key.startsWith(prefix)) {
+        if (!bucket.equals(issuedBucket) || !matchesPurpose(prefix, key, registry)) {
             throw UploadException.conflict("UPLOAD_MISMATCH", "발급된 업로드 정보를 확인해 주세요.");
         }
         CleanupObject copy;

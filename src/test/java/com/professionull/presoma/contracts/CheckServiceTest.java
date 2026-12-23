@@ -200,4 +200,57 @@ class CheckServiceTest {
         assertThrows(IllegalArgumentException.class, () ->
                 CheckEngine.validate(json.readTree(graded.replace("title_restriction", "illegal_building"))));
     }
+
+    @Test void purposeIsolationBeforeS3Read() {
+        String base = "incoming/";
+        String contract = UploadStorage.uploadKey(base, upload, false);
+        String registry = UploadStorage.uploadKey(base, upload, true);
+        assertEquals(base + upload, contract);
+        assertEquals("incoming/registry/" + upload, registry);
+        assertTrue(UploadStorage.matchesPurpose(base, contract, false));
+        assertTrue(UploadStorage.matchesPurpose(base, registry, true));
+        assertFalse(UploadStorage.matchesPurpose(base, registry, false));
+        assertFalse(UploadStorage.matchesPurpose(base, contract, true));
+        assertFalse(UploadStorage.matchesPurpose(base, "incoming/registry/../x", true));
+        assertFalse(UploadStorage.matchesPurpose(base, "other/registry/" + upload, true));
+    }
+
+    @Test void registryGrantRequiresPdf() throws Exception {
+        var auth = mock(com.professionull.presoma.auth.AuthService.class);
+        when(auth.currentMember("Bearer test")).thenReturn(
+                new com.professionull.presoma.auth.AuthController.Member(owner, "테스트"));
+        var uploads = new ContractUploadService(db, storage, null);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new ContractUploadController(auth, uploads))
+                .setControllerAdvice(new com.professionull.presoma.api.ApiExceptionHandler()).build();
+        for (String purpose : List.of("registry", "unknown")) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .post("/api/v1/uploads").param("purpose", purpose).header("Authorization", "Bearer test")
+                    .contentType("application/json").content("{\"fileType\":\"image/jpeg\"}"))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isBadRequest());
+        }
+        verifyNoInteractions(storage);
+    }
+
+    @Test void registryGrantStoresAndReturnsDedicatedKey() {
+        var uploads = new ContractUploadService(db, storage, null) {
+            @Override UUID validateConsent(Set<UUID> ids) { return ids.iterator().next(); }
+        };
+        when(storage.sign(any(), eq("application/pdf"), eq(100L), eq("test"), anyBoolean()))
+                .thenAnswer(call -> {
+                    String key = UploadStorage.uploadKey("incoming/", call.getArgument(0), call.getArgument(4));
+                    return new UploadStorage.SignedGrant("bucket", key, "https://example.org/",
+                            "https://example.org/" + key, Map.of("key", key), OffsetDateTime.now().plusMinutes(5));
+                });
+        db.sql("ALTER TABLE uploads ADD agreed_at TIMESTAMP").update();
+        var req = new ContractUploadController.UploadRequest("test.pdf", "application/pdf", 100L,
+                UUID.randomUUID(), true, "test");
+        var grant = uploads.issueRegistry(owner, req);
+        String key = "incoming/registry/" + grant.uploadId();
+        assertEquals(key, grant.fields().get("key"));
+        assertEquals(key, db.sql("SELECT object_key FROM uploads WHERE id=?")
+                .param(grant.uploadId()).query(String.class).single());
+        var old = uploads.issue(owner, req);
+        assertEquals("incoming/" + old.uploadId(), old.fields().get("key"));
+    }
 }
