@@ -28,6 +28,7 @@ class CheckServiceTest {
     CheckService service;
     JdbcClient db;
     volatile boolean broken;
+    String response = RESPONSE;
     final UploadStorage storage = mock(UploadStorage.class);
     final UploadStorage.CleanupObject copy = new UploadStorage.CleanupObject(
             "bucket", "verified-key", "test-etag", java.time.Instant.now());
@@ -56,7 +57,7 @@ class CheckServiceTest {
             @Override void requireConfigured() {}
             @Override JsonNode run(Map<String,Object> body) {
                 if (body.containsKey("registry_s3_key") && !"verified-key".equals(body.get("registry_s3_key"))) throw new IllegalArgumentException();
-                return validate(json.readTree(broken ? RESPONSE.replace("null", "true") : RESPONSE));
+                return validate(json.readTree(broken ? response.replace("null", "true") : response));
             }
         };
         service = new CheckService(db, new DataSourceTransactionManager(source), uploads, storage, engine, json);
@@ -89,6 +90,20 @@ class CheckServiceTest {
         assertThrows(UploadException.class, () -> service.get(other, id));
         var changed = new CheckController.Input(upload, "다른 주소", 100L, 0L, input.contractDate(), Map.of(), null);
         assertEquals(409, assertThrows(UploadException.class, () -> service.submit(owner, changed)).status().value());
+    }
+
+    @Test void retainsLegalReferencesOnResultLookup() throws Exception {
+        response = RESPONSE.replace("\"passed\":null", """
+                "passed":null,"law_refs":[{"law_name":"가상법","article":"제1조","title":"가상 제목",
+                "text":"가상 조문","effective_date":"20261201","url":"https://example.org/law"}],
+                "precedents":["가상사건번호"]
+                """);
+        var detail = finish(service.submit(owner, input).checkId());
+        assertEquals("COMPLETED", detail.status());
+        var item = detail.result().path("items").get(0);
+        assertEquals(json.readTree(response).path("items").get(0), item);
+        assertTrue(detail.result().path("grade").isNull());
+        assertFalse(detail.result().has("address"));
     }
 
     @Test void invalidEngineResultNeverPasses() throws Exception {
