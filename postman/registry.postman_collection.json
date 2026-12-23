@@ -1,0 +1,863 @@
+{
+  "info": {
+    "name": "집사 보증금 확인 v0.2",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "기본 확인은 01 → 05A → 06 → 07, 상세 확인은 01 → 02 → 03 → 04 → 05B → 06 → 07 순서로 직접 실행하세요. 약관을 확인하고 동의하는 경우에만 regAgree=true로 바꾸고 04에서 가상 PDF를 선택하세요. regOtherDeposits는 미확인 시 null, 없는 경우 0입니다. 테스트 계정만 로컬에서 사용하고 실행 후 비밀번호와 토큰 등은 지우세요. 배포 전에는 localhost를 사용하세요."
+  },
+  "variable": [
+    {
+      "key": "regBase",
+      "value": "http://localhost:8080/api",
+      "type": "string"
+    },
+    {
+      "key": "regEmail",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "regPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "regAgree",
+      "value": "false",
+      "type": "string"
+    },
+    {
+      "key": "regFileName",
+      "value": "registry-demo.pdf",
+      "type": "string"
+    },
+    {
+      "key": "regBytes",
+      "value": "16830",
+      "type": "string"
+    },
+    {
+      "key": "regSHA",
+      "value": "9I6kN5xLKfongYRi8irb58mcJslIcg+IeQC3PvoOE1A=",
+      "type": "string"
+    },
+    {
+      "key": "regAddress",
+      "value": "부산광역시 가상구 테스트로 102, 샘플빌 301호",
+      "type": "string"
+    },
+    {
+      "key": "regDeposit",
+      "value": "100000000",
+      "type": "string"
+    },
+    {
+      "key": "regRent",
+      "value": "0",
+      "type": "string"
+    },
+    {
+      "key": "regDate",
+      "value": "2026-12-20",
+      "type": "string"
+    },
+    {
+      "key": "regChecks",
+      "value": "{\"contract_party\":true,\"deposit_account\":true,\"tax_arrears\":null,\"landlord_hug_list\":null}",
+      "type": "string"
+    },
+    {
+      "key": "regOtherDeposits",
+      "value": "null",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "01 로그인",
+      "request": {
+        "method": "POST",
+        "description": "기존 개발 계정으로 로그인합니다. regEmail과 regPassword는 로컬 값만 사용하세요.",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "{{regBase}}/v1/sessions",
+        "body": {
+          "mode": "raw",
+          "raw": "{{regLogin}}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "",
+              "[\"regToken\",\"regOrigin\",\"regConsent\",\"regUpload\",\"regGrant\",\"regSent\",\"regId\"].forEach(k=>cv.unset(k));",
+              "need(get(\"regEmail\")&&get(\"regPassword\"),\"regEmail과 regPassword를 입력하세요.\");",
+              "pm.variables.set(\"regLogin\",JSON.stringify({email:get(\"regEmail\"),password:get(\"regPassword\")}));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 201\",()=>pm.response.to.have.status(201));",
+              "if(pm.response.code===201){",
+              "const token=pm.response.json().data.accessToken;",
+              "pm.expect(token).to.be.a(\"string\").and.not.empty;",
+              "cv.set(\"regToken\",token);cv.set(\"regOrigin\",pm.variables.get(\"regBase\"));",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "02 처리 약관 조회",
+      "request": {
+        "method": "GET",
+        "description": "현재 처리 약관의 UUID만 저장합니다. 동의 여부는 직접 결정하세요.",
+        "header": [],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/consent-documents?scope=contract"
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              "cv.unset(\"regConsent\");"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 200\",()=>pm.response.to.have.status(200));",
+              "if(pm.response.code===200){",
+              "const items=pm.response.json().data.items.filter(i=>i.documentType===\"CONTRACT_PROCESSING\");",
+              "pm.expect(items.length).to.eql(1);pm.expect(items[0].id).to.be.ok;cv.set(\"regConsent\",items[0].id);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "03 PDF 업로드 권한 발급",
+      "request": {
+        "method": "POST",
+        "description": "실제 동의 시 regAgree=true. 발급 후 5분 내 업로드하고 확인을 요청하세요.",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/uploads?purpose=registry",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"displayName\": \"{{regFileName}}\",\n  \"fileType\": \"application/pdf\",\n  \"fileSizeBytes\": {{regBytes}},\n  \"consentDocumentId\": \"{{regDocId}}\",\n  \"agreed\": true,\n  \"checksumSha256\": \"{{regSHA}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              "[\"regGrant\",\"regUpload\",\"regSent\",\"regId\"].forEach(k=>cv.unset(k));",
+              "need(cv.get(\"regConsent\"),\"02 처리 약관을 먼저 조회하세요.\");",
+              "need(String(get(\"regAgree\"))===\"true\",\"약관 확인 및 동의가 필요합니다.\");",
+              "need(Number.isInteger(+get(\"regBytes\"))&&+get(\"regBytes\")>0&&+get(\"regBytes\")<=20000000&&String(get(\"regSHA\")).length===44,\"파일 크기와 체크섬을 확인하세요.\");",
+              "pm.variables.set(\"regDocId\",cv.get(\"regConsent\"));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 201\",()=>pm.response.to.have.status(201));",
+              "if(pm.response.code===201){",
+              "const g=pm.response.json();pm.expect(g.uploadId).to.be.ok;pm.expect(g.fields.policy).to.be.ok;",
+              "pm.expect(g.fields.key).to.match(/\\/registry\\/[^/]+$/);cv.set(\"regGrant\",JSON.stringify({url:g.uploadUrl,fields:g.fields,until:Date.now()+1000*g.expiresIn}));cv.set(\"regUpload\",g.uploadId);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "04 S3 업로드 · file 선택",
+      "request": {
+        "method": "POST",
+        "description": "Body → form-data 마지막 file에 registry-demo.pdf를 선택합니다. 회원 토큰은 전송하지 않습니다.",
+        "header": [],
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "{{regS3Url}}",
+        "body": {
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "key",
+              "type": "text",
+              "value": "{{reg_key}}"
+            },
+            {
+              "key": "Content-Type",
+              "type": "text",
+              "value": "{{reg_Content-Type}}"
+            },
+            {
+              "key": "success_action_status",
+              "type": "text",
+              "value": "{{reg_success_action_status}}"
+            },
+            {
+              "key": "x-amz-checksum-algorithm",
+              "type": "text",
+              "value": "{{reg_x-amz-checksum-algorithm}}"
+            },
+            {
+              "key": "x-amz-checksum-sha256",
+              "type": "text",
+              "value": "{{reg_x-amz-checksum-sha256}}"
+            },
+            {
+              "key": "x-amz-algorithm",
+              "type": "text",
+              "value": "{{reg_x-amz-algorithm}}"
+            },
+            {
+              "key": "x-amz-credential",
+              "type": "text",
+              "value": "{{reg_x-amz-credential}}"
+            },
+            {
+              "key": "x-amz-date",
+              "type": "text",
+              "value": "{{reg_x-amz-date}}"
+            },
+            {
+              "key": "x-amz-security-token",
+              "type": "text",
+              "value": "{{reg_x-amz-security-token}}"
+            },
+            {
+              "key": "policy",
+              "type": "text",
+              "value": "{{reg_policy}}"
+            },
+            {
+              "key": "x-amz-signature",
+              "type": "text",
+              "value": "{{reg_x-amz-signature}}"
+            },
+            {
+              "type": "file",
+              "key": "file",
+              "src": [],
+              "description": "registry-demo.pdf 선택"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "",
+              "cv.unset(\"regSent\");",
+              "const g=JSON.parse(cv.get(\"regGrant\")||\"null\");",
+              "need(g&&g.until>Date.now(),\"03 권한을 다시 발급하세요.\");",
+              "need(/^https:\\/\\/[a-zA-Z0-9.-]+\\.amazonaws\\.com(\\/|$)/.test(g.url)||/^http:\\/\\/(localhost|127\\.0\\.0\\.1)(:|\\/)/.test(g.url),\"업로드 목적지 확인 필요\");",
+              "pm.variables.set(\"regS3Url\",g.url);",
+              "for(const k of [\"key\",\"Content-Type\",\"success_action_status\",\"x-amz-checksum-algorithm\",\"x-amz-checksum-sha256\",\"x-amz-algorithm\",\"x-amz-credential\",\"x-amz-date\",\"x-amz-security-token\",\"policy\",\"x-amz-signature\"]){",
+              " if(k===\"x-amz-security-token\"&&!g.fields[k])pm.request.body.formdata.remove(k);",
+              " else {need(g.fields[k],\"서명 필드 누락 \"+k);pm.variables.set(\"reg_\"+k,g.fields[k]);}",
+              "}"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 201\",()=>pm.response.to.have.status(201));",
+              "if(pm.response.code===201){",
+              "cv.set(\"regSent\",cv.get(\"regUpload\"));cv.unset(\"regGrant\");",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "05A 기본 확인 요청",
+      "request": {
+        "method": "POST",
+        "description": "01 로그인 직후 실행할 수 있습니다. 등기부 없이 확인하며 등급은 null입니다.",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/checks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"address\": \"{{regAddress}}\",\n  \"deposit\": {{regDeposit}},\n  \"monthlyRent\": {{regRent}},\n  \"otherDeposits\": {{regOtherDeposits}},\n  \"contractDate\": \"{{regDate}}\",\n  \"userChecks\": {{regChecks}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              "cv.unset(\"regId\");",
+              "need(/^\\d{4}-\\d{2}-\\d{2}$/.test(get(\"regDate\")),\"계약일 형식을 확인하세요.\");",
+              "need([\"regRent\",\"regDeposit\"].every(k=>/^\\d+$/.test(get(k))),\"금액은 원 단위 정수입니다.\");",
+              "need(/^(null|0|[1-9][0-9]*)$/.test(String(get(\"regOtherDeposits\"))),\"다른 임차인 보증금은 null 또는 0 이상 정수입니다.\");"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 202\",()=>pm.response.to.have.status(202));",
+              "if(pm.response.code===202){",
+              "const b=pm.response.json();pm.expect(b.checkId).to.be.ok;pm.expect(b.status).to.be.oneOf([\"PROCESSING\",\"COMPLETED\",\"FAILED\"]);cv.set(\"regId\",b.checkId);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "예시 · 접수",
+          "originalRequest": {
+            "method": "POST",
+            "description": "01 로그인 직후 실행할 수 있습니다. 등기부 없이 확인하며 등급은 null입니다.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"address\": \"{{regAddress}}\",\n  \"deposit\": {{regDeposit}},\n  \"monthlyRent\": {{regRent}},\n  \"otherDeposits\": {{regOtherDeposits}},\n  \"contractDate\": \"{{regDate}}\",\n  \"userChecks\": {{regChecks}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "status": "Accepted",
+          "code": 202,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"PROCESSING\"\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        }
+      ]
+    },
+    {
+      "name": "05B 상세 확인 요청",
+      "request": {
+        "method": "POST",
+        "description": "입력값은 컬렉션 Variables에서 변경합니다. 같은 업로드와 같은 입력을 보내면 기존 checkId가 반환됩니다.",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/checks",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"uploadId\": \"{{regUploaded}}\",\n  \"address\": \"{{regAddress}}\",\n  \"deposit\": {{regDeposit}},\n  \"monthlyRent\": {{regRent}},\n  \"otherDeposits\": {{regOtherDeposits}},\n  \"contractDate\": \"{{regDate}}\",\n  \"userChecks\": {{regChecks}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              "need(cv.get(\"regUpload\")&&cv.get(\"regSent\")===cv.get(\"regUpload\"),\"04 업로드 성공 후 실행하세요.\");",
+              "cv.unset(\"regId\");pm.variables.set(\"regUploaded\",cv.get(\"regUpload\"));",
+              "need(/^\\d{4}-\\d{2}-\\d{2}$/.test(get(\"regDate\")),\"계약일 형식을 확인하세요.\");",
+              "need([\"regRent\",\"regDeposit\"].every(k=>/^\\d+$/.test(get(k))),\"금액은 원 단위 정수입니다.\");",
+              "need(/^(null|0|[1-9][0-9]*)$/.test(String(get(\"regOtherDeposits\"))),\"다른 임차인 보증금은 null 또는 0 이상 정수입니다.\");"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 202\",()=>pm.response.to.have.status(202));",
+              "if(pm.response.code===202){",
+              "const b=pm.response.json();pm.expect(b.checkId).to.be.ok;pm.expect(b.status).to.be.oneOf([\"PROCESSING\",\"COMPLETED\",\"FAILED\"]);cv.set(\"regId\",b.checkId);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "예시 · 접수",
+          "originalRequest": {
+            "method": "POST",
+            "description": "입력값은 컬렉션 Variables에서 변경합니다. 같은 업로드와 같은 입력을 보내면 기존 checkId가 반환됩니다.",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"uploadId\": \"{{regUploaded}}\",\n  \"address\": \"{{regAddress}}\",\n  \"deposit\": {{regDeposit}},\n  \"monthlyRent\": {{regRent}},\n  \"otherDeposits\": {{regOtherDeposits}},\n  \"contractDate\": \"{{regDate}}\",\n  \"userChecks\": {{regChecks}}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "status": "Accepted",
+          "code": 202,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"PROCESSING\"\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        }
+      ]
+    },
+    {
+      "name": "06 결과 조회 · 3초 간격",
+      "request": {
+        "method": "GET",
+        "description": "Send로 한 번 조회합니다. PROCESSING일 때만 3초 뒤 다시 Send. 예시는 가상 데이터입니다.",
+        "header": [],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/checks/{{regCheckId}}"
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              "need(cv.get(\"regId\"),\"05A 또는 05B 확인 요청부터 실행하세요.\");pm.variables.set(\"regCheckId\",cv.get(\"regId\"));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 200\",()=>pm.response.to.have.status(200));",
+              "if(pm.response.code===200){",
+              "const b=pm.response.json();",
+              "pm.test(\"요청 ID 및 결과 상태\",()=>{pm.expect(b.checkId).to.eql(cv.get(\"regId\"));pm.expect(b.status).to.be.oneOf([\"PROCESSING\",\"COMPLETED\",\"FAILED\"])});",
+              "if(b.status===\"COMPLETED\")pm.test(\"점수·등급 및 미확인 항목 점검\",()=>{",
+              " const r=b.result;",
+              " const hasRegistry=r.items.some(i=>[\"prior_mortgage\",\"title_restriction\",\"recent_transfer\"].includes(i.id)&&i.status===\"checked\");",
+              " pm.expect(r).to.have.property(\"registry_viewed_on\");",
+              " if(r.registry_viewed_on!==null)pm.expect(r.registry_viewed_on).to.match(/^\\d{4}-\\d{2}-\\d{2}$/);",
+              " if(!hasRegistry)pm.expect(r.grade).to.equal(null);",
+              " else pm.expect(r.grade).to.be.oneOf([\"확인 양호\",\"주의\",\"확인 필요\"]);",
+              " pm.expect(r.score.checked+r.score.missing).to.eql(11);",
+              " const scored=r.items.filter(i=>![\"priority_repayment\",\"balance_day_registry\"].includes(i.id));",
+              " pm.expect(scored.filter(i=>i.passed===true).length).to.eql(r.score.passed);",
+              " for(const i of r.items){pm.expect(i.status).to.be.oneOf([\"checked\",\"missing\",\"unreadable\"]);if(i.status!==\"checked\")pm.expect(i.passed).to.equal(null)}",
+              "});",
+              "else pm.test(\"진행 중 또는 실패 시 결과 없음\",()=>{pm.expect(b.result).to.equal(null);if(b.status===\"FAILED\")pm.expect(b.failure.code).to.eql(\"CHECK_FAILED\")});",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "예시 · 처리 중",
+          "originalRequest": {
+            "method": "GET",
+            "description": "Send로 한 번 조회합니다. PROCESSING일 때만 3초 뒤 다시 Send. 예시는 가상 데이터입니다.",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks/{{regCheckId}}"
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"PROCESSING\",\n  \"result\": null,\n  \"failure\": null\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        },
+        {
+          "name": "예시 · 기본 확인 완료",
+          "originalRequest": {
+            "method": "GET",
+            "description": "Send로 한 번 조회합니다. PROCESSING일 때만 3초 뒤 다시 Send. 예시는 가상 데이터입니다.",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks/{{regCheckId}}"
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"COMPLETED\",\n  \"result\": {\n    \"items\": [\n      {\n        \"id\": \"prior_mortgage\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"title_restriction\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"recent_transfer\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"illegal_building\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"확인 필요. 정부24에서 최신 건축물대장 원본의 위반건축물 표시와 변동사항을 확인해 주세요.\",\n        \"source\": \"건축물대장\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"jeonse_ratio\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": 0.5,\n        \"threshold\": 0.7,\n        \"evidence\": \"보증금 1억 원, 매매 시세 2억 원\",\n        \"source\": \"국토교통부 실거래가\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"guarantee_insurance\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": 0.7692,\n        \"threshold\": 1.26,\n        \"evidence\": \"보증금 1억 원, 공시가격 1억 3,000만 원\",\n        \"source\": \"HUG 전세보증금반환보증 가입 요건\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"senior_debt_ratio\",\n        \"status\": \"checked\",\n        \"passed\": false,\n        \"value\": 1.6923,\n        \"threshold\": 1.26,\n        \"evidence\": \"채권최고액 1억 2,000만 원, 선순위 보증금 없음, 내 보증금 1억 원, 공시가격 1억 3,000만 원\",\n        \"source\": \"HUG 전세보증금반환보증 가입 요건\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"priority_repayment\",\n        \"status\": \"checked\",\n        \"passed\": null,\n        \"value\": 100000000,\n        \"threshold\": 85000000,\n        \"evidence\": \"보증금 1억 원, 부산광역시(군 제외) 적용 기준 보증금 8,500만 원 이하, 한도 2,800만 원\",\n        \"source\": \"주택임대차보호법 시행령 제10조·제11조\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"contract_party\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"계약 상대방과 등기부 소유자 일치: 사용자가 '확인함'으로 표시\",\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"deposit_account\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"보증금 입금 계좌 명의: 사용자가 '확인함'으로 표시\",\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"landlord_hug_list\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"tax_arrears\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"balance_day_registry\",\n        \"status\": \"checked\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"잔금일 전에 등기부를 다시 열람해 계약일 이후 새로 생긴 등기가 있는지 확인해 보세요.\",\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      }\n    ],\n    \"score\": {\n      \"checked\": 5,\n      \"passed\": 4,\n      \"missing\": 6\n    },\n    \"grade\": null,\n    \"notice\": \"점수 대상 11개 중 5개를 확인했고 4개가 기준을 통과했습니다. 6개는 자료가 없거나 읽지 못해 확인하지 못했습니다. 등기부를 올리면 근저당과 권리 제한까지 확인해 등급을 알려 드립니다.\",\n    \"registry_viewed_on\": null,\n    \"disclaimer\": \"이 결과는 국토교통부, 주택도시보증공사(HUG) 등 공공기관 자료와 대법원 판례를 바탕으로 만든 확인 기준을 통과했는지 보여 주는 참고 정보입니다. 법률 자문이나 보증금 반환을 보장하지 않습니다. 계약 전 구체적인 판단은 대한법률구조공단(132), 전세피해지원센터 등 공공 상담기관이나 법률 전문가와 상담하세요.\",\n    \"engine_version\": \"0.2.0\"\n  },\n  \"failure\": null\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        },
+        {
+          "name": "예시 · 상세 확인 완료",
+          "originalRequest": {
+            "method": "GET",
+            "description": "Send로 한 번 조회합니다. PROCESSING일 때만 3초 뒤 다시 Send. 예시는 가상 데이터입니다.",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks/{{regCheckId}}"
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"COMPLETED\",\n  \"result\": {\n    \"items\": [\n      {\n        \"id\": \"prior_mortgage\",\n        \"status\": \"checked\",\n        \"passed\": false,\n        \"value\": 120000000,\n        \"threshold\": null,\n        \"evidence\": \"을구 1쪽 1번 근저당권설정 2024-03-02 접수, 채권최고액 120,000,000원\",\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"title_restriction\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"갑구·을구 계약일 기준 확인 대상 권리 제한 기록 없음\",\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"recent_transfer\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"갑구 1쪽 2번 소유권이전 2019-05-14 접수, 최근 이전 기준 기간 미설정\",\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"illegal_building\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"확인 필요. 정부24에서 최신 건축물대장 원본의 위반건축물 표시와 변동사항을 확인해 주세요.\",\n        \"source\": \"건축물대장\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"jeonse_ratio\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": 0.5,\n        \"threshold\": 0.7,\n        \"evidence\": \"보증금 1억 원, 매매 시세 2억 원\",\n        \"source\": \"국토교통부 실거래가\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"guarantee_insurance\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": 0.7692,\n        \"threshold\": 1.26,\n        \"evidence\": \"보증금 1억 원, 공시가격 1억 3,000만 원\",\n        \"source\": \"HUG 전세보증금반환보증 가입 요건\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"senior_debt_ratio\",\n        \"status\": \"checked\",\n        \"passed\": false,\n        \"value\": 1.6923,\n        \"threshold\": 1.26,\n        \"evidence\": \"채권최고액 1억 2,000만 원, 선순위 보증금 없음, 내 보증금 1억 원, 공시가격 1억 3,000만 원\",\n        \"source\": \"HUG 전세보증금반환보증 가입 요건\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"priority_repayment\",\n        \"status\": \"checked\",\n        \"passed\": null,\n        \"value\": 100000000,\n        \"threshold\": 85000000,\n        \"evidence\": \"보증금 1억 원, 부산광역시(군 제외) 적용 기준 보증금 8,500만 원 이하, 한도 2,800만 원\",\n        \"source\": \"주택임대차보호법 시행령 제10조·제11조\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"contract_party\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"계약 상대방과 등기부 소유자 일치: 사용자가 '확인함'으로 표시\",\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"deposit_account\",\n        \"status\": \"checked\",\n        \"passed\": true,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"보증금 입금 계좌 명의: 사용자가 '확인함'으로 표시\",\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"landlord_hug_list\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"tax_arrears\",\n        \"status\": \"missing\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": null,\n        \"source\": \"사용자 직접 확인\",\n        \"precedents\": []\n      },\n      {\n        \"id\": \"balance_day_registry\",\n        \"status\": \"checked\",\n        \"passed\": null,\n        \"value\": null,\n        \"threshold\": null,\n        \"evidence\": \"잔금일 전에 등기부를 다시 열람해 계약일 이후 새로 생긴 등기가 있는지 확인해 보세요.\",\n        \"source\": \"등기사항전부증명서\",\n        \"precedents\": []\n      }\n    ],\n    \"score\": {\n      \"checked\": 7,\n      \"passed\": 5,\n      \"missing\": 4\n    },\n    \"grade\": \"주의\",\n    \"notice\": \"점수 대상 11개 중 7개를 확인했고 5개가 기준을 통과했습니다. 4개는 자료가 없거나 읽지 못해 확인하지 못했습니다. 앞선 담보, 선순위 채권 비율 항목이 기준을 통과하지 못했습니다. 근거를 보고 계약 조건을 다시 살펴보세요.\",\n    \"registry_viewed_on\": null,\n    \"disclaimer\": \"이 결과는 국토교통부, 주택도시보증공사(HUG) 등 공공기관 자료와 대법원 판례를 바탕으로 만든 확인 기준을 통과했는지 보여 주는 참고 정보입니다. 법률 자문이나 보증금 반환을 보장하지 않습니다. 계약 전 구체적인 판단은 대한법률구조공단(132), 전세피해지원센터 등 공공 상담기관이나 법률 전문가와 상담하세요.\",\n    \"engine_version\": \"0.2.0\"\n  },\n  \"failure\": null\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        },
+        {
+          "name": "예시 · 실패",
+          "originalRequest": {
+            "method": "GET",
+            "description": "Send로 한 번 조회합니다. PROCESSING일 때만 3초 뒤 다시 Send. 예시는 가상 데이터입니다.",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks/{{regCheckId}}"
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n  \"status\": \"FAILED\",\n  \"result\": null,\n  \"failure\": {\n    \"code\": \"CHECK_FAILED\",\n    \"message\": \"확인을 완료하지 못했습니다.\"\n  }\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        }
+      ]
+    },
+    {
+      "name": "07 내 확인 내역",
+      "request": {
+        "method": "GET",
+        "description": "본인 기록을 최신순으로 조회합니다.",
+        "header": [],
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{regBearer}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{regBase}}/v1/checks?page=0&size=20"
+      },
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables, get=k=>pm.variables.get(k);",
+              "function need(ok,msg){if(!ok){pm.execution.skipRequest();throw new Error(msg)}}",
+              "const base=get(\"regBase\");",
+              "need([\"https://myzipsa.org/api\",\"http://localhost:8080/api\",\"http://127.0.0.1:8080/api\"].includes(base),\"regBase를 확인하세요.\");",
+              "need(cv.get(\"regToken\")&&cv.get(\"regOrigin\")===base,\"01 로그인부터 실행하세요.\");",
+              "pm.variables.set(\"regBearer\",cv.get(\"regToken\"));",
+              ""
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const cv=pm.collectionVariables;",
+              "pm.test(\"HTTP 200\",()=>pm.response.to.have.status(200));",
+              "if(pm.response.code===200){",
+              "const b=pm.response.json();pm.test(\"목록 및 페이지 정보\",()=>{pm.expect(b.items).to.be.an(\"array\");pm.expect(b.page).to.eql(0);pm.expect(b.hasNext).to.be.a(\"boolean\");for(const i of b.items)pm.expect(i).to.include.keys(\"checkId\",\"status\",\"createdAt\")});",
+              "}"
+            ]
+          }
+        }
+      ],
+      "response": [
+        {
+          "name": "예시 · 내역",
+          "originalRequest": {
+            "method": "GET",
+            "description": "본인 기록을 최신순으로 조회합니다.",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{regBearer}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": "{{regBase}}/v1/checks?page=0&size=20"
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [
+            {
+              "key": "Content-Type",
+              "value": "application/json"
+            }
+          ],
+          "body": "{\n  \"items\": [\n    {\n      \"checkId\": \"af342e73-d1de-4486-b1a9-050713519598\",\n      \"status\": \"COMPLETED\",\n      \"createdAt\": \"2026-12-22T05:20:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"hasNext\": false\n}",
+          "_postman_previewlanguage": "json",
+          "cookie": []
+        }
+      ]
+    }
+  ]
+}
