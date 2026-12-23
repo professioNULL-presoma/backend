@@ -1,5 +1,11 @@
 package com.professionull.presoma.contracts;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.ValueDeserializer;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import com.professionull.presoma.auth.AuthService;
 import java.time.LocalDate;
 import java.util.Map;
@@ -20,8 +26,23 @@ class CheckController {
         this.checks = checks;
     }
 
-    record Input(UUID uploadId, String address, Long deposit, Long monthlyRent,
-                 LocalDate contractDate, Map<String, Boolean> userChecks, Long otherDeposits) {}
+    // Long으로 변환한 뒤에는 -0.5와 확인된 0원을 구별할 수 없다.
+    static final class WonDeserializer extends ValueDeserializer<Long> {
+        @Override
+        public Long deserialize(JsonParser parser, DeserializationContext context) {
+            if (!parser.hasToken(JsonToken.VALUE_NUMBER_INT)) {
+                return context.reportInputMismatch(Long.class, "금액은 원 단위 정수여야 합니다.");
+            }
+            return parser.getLongValue();
+        }
+    }
+
+    record Input(UUID uploadId, String address,
+                 @JsonDeserialize(using = WonDeserializer.class) Long deposit,
+                 @JsonDeserialize(using = WonDeserializer.class) Long monthlyRent,
+                 LocalDate contractDate, Map<String, Boolean> userChecks,
+                 @JsonAlias("other_deposits")
+                 @JsonDeserialize(using = WonDeserializer.class) Long otherDeposits) {}
 
     @PostMapping
     @ResponseStatus(HttpStatus.ACCEPTED)

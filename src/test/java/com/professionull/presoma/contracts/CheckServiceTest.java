@@ -1,5 +1,9 @@
 package com.professionull.presoma.contracts;
 
+import com.professionull.presoma.api.ApiExceptionHandler;
+import com.professionull.presoma.auth.AuthController.Member;
+import com.professionull.presoma.auth.AuthService;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -14,6 +18,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class CheckServiceTest {
     final ObjectMapper json = new ObjectMapper();
@@ -73,6 +79,42 @@ class CheckServiceTest {
             Thread.sleep(20);
         }
         throw new AssertionError("job did not finish");
+    }
+
+    @Test void rejectsInvalidMoneyBeforeSubmittingCheck() throws Exception {
+        var auth = mock(AuthService.class);
+        when(auth.currentMember("Bearer test")).thenReturn(new Member(owner, "테스트"));
+        var mvc = MockMvcBuilders.standaloneSetup(new CheckController(auth, service))
+                .setControllerAdvice(new ApiExceptionHandler()).build();
+        for (var field : List.of("otherDeposits", "other_deposits", "deposit", "monthlyRent")) {
+            for (var value : List.of("-0.5", "1.5", "-1", "0.0", "1e-1", "\"100\"", "true", "9223372036854775808")) {
+                var body = json.createObjectNode().put("address", "가상 주소").put("deposit", 100)
+                        .put("monthlyRent", 0).put("contractDate", "2026-12-01");
+                body.remove(field);
+                var request = body.toString().replace("}", ",\"" + field + "\":" + value + "}");
+                mvc.perform(post("/api/v1/checks").header("Authorization", "Bearer test")
+                                .contentType("application/json").content(request))
+                        .andExpect(status().isBadRequest())
+                        .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+            }
+        }
+        assertTrue(service.history(owner, 0, 10).items().isEmpty());
+    }
+
+    @Test void distinguishesUnknownOtherDepositsFromConfirmedZero() {
+        var base = """
+                {"address":"가상 주소","deposit":100,"monthlyRent":0,"contractDate":"2026-12-01"}
+                """;
+        for (var field : List.of("otherDeposits", "other_deposits")) {
+            for (var value : List.of("null", "0", "120000000")) {
+                var request = base.replace("}", ",\"" + field + "\":" + value + "}");
+                var body = CheckService.payload(json.readValue(request, CheckController.Input.class));
+                if ("null".equals(value)) assertFalse(body.containsKey("other_deposits"));
+                else assertEquals(Long.valueOf(value), body.get("other_deposits"));
+            }
+        }
+        assertFalse(CheckService.payload(json.readValue(base, CheckController.Input.class))
+                .containsKey("other_deposits"));
     }
 
     @Test void savesOnceAndScopesByUser() throws Exception {
