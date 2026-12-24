@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -49,7 +50,9 @@ class CheckServiceTest {
                 consent_document_id UUID, expires_at TIMESTAMP WITH TIME ZONE, storage_bucket VARCHAR, object_key VARCHAR,
                 object_url VARCHAR, display_name VARCHAR, file_type VARCHAR, file_size_bytes BIGINT, deleted_at TIMESTAMP)
                 """).update();
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V9__registry_checks.sql")).execute(source);
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V9__registry_checks.sql"),
+                new ClassPathResource("db/migration/V10__check_history_address.sql")).execute(source);
         db.sql("INSERT INTO users VALUES(?)").param(owner).update();
         db.sql("""
                 INSERT INTO uploads(id,user_id,status,consent_document_id,expires_at,storage_bucket,object_key,file_type,file_size_bytes)
@@ -124,14 +127,54 @@ class CheckServiceTest {
         assertEquals(id, service.submit(owner, input).checkId());
         var detail = finish(id);
         assertEquals("COMPLETED", detail.status());
+        assertEquals(input.address(), detail.address());
         verify(storage, timeout(1000).times(1)).removeRegistryCopy(copy);
         assertFalse(detail.result().has("address"));
         assertEquals("2026-11-10", detail.result().path("registry_viewed_on").asString());
         assertEquals(1, service.history(owner, 0, 10).items().size());
+        assertEquals(input.address(), service.history(owner, 0, 10).items().getFirst().address());
         assertTrue(service.history(other, 0, 10).items().isEmpty());
         assertThrows(UploadException.class, () -> service.get(other, id));
         var changed = new CheckController.Input(upload, "다른 주소", 100L, 0L, input.contractDate(), Map.of(), null);
         assertEquals(409, assertThrows(UploadException.class, () -> service.submit(owner, changed)).status().value());
+    }
+
+    @Test void historyReadsOnlyTheOwnersSubmittedAddressAfterLogin() throws Exception {
+        var auth = mock(AuthService.class);
+        when(auth.currentMember("Bearer before")).thenReturn(new Member(owner, "가상"));
+        when(auth.currentMember("Bearer after")).thenReturn(new Member(owner, "가상"));
+        when(auth.currentMember("Bearer other")).thenReturn(new Member(UUID.randomUUID(), "다른 계정"));
+        var mvc = MockMvcBuilders.standaloneSetup(new CheckController(auth, service))
+                .setControllerAdvice(new ApiExceptionHandler()).build();
+        var address = "가상시 예시로 1 101동 0101호";
+        var basic = new CheckController.Input(null, " " + address + " ", 100L, 0L, input.contractDate(), null, null);
+        var receipt = mvc.perform(post("/api/v1/checks").header("Authorization", "Bearer before")
+                        .contentType("application/json").content(json.writeValueAsString(basic)))
+                .andExpect(status().isAccepted()).andReturn().getResponse();
+        var id = UUID.fromString(json.readTree(receipt.getContentAsByteArray()).path("checkId").asString());
+        assertFalse(finish(id).result().has("address"));
+        mvc.perform(get("/api/v1/checks/{id}", id).header("Authorization", "Bearer after"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(jsonPath("$.address").value(address))
+                .andExpect(jsonPath("$.result.address").doesNotExist())
+                .andExpect(jsonPath("$.deposit").doesNotExist());
+        db.sql("INSERT INTO registry_checks(id,user_id,input_hash,status,created_at) VALUES(?,?,?,'FAILED',?)")
+                .params(UUID.randomUUID(), owner, "old", OffsetDateTime.now().minusDays(1)).update();
+        mvc.perform(get("/api/v1/checks?size=1").header("Authorization", "Bearer after"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "private, no-store"))
+                .andExpect(jsonPath("$.items[0].checkId").value(id.toString()))
+                .andExpect(jsonPath("$.items[0].address").value(address))
+                .andExpect(jsonPath("$.items[0].result").doesNotExist())
+                .andExpect(jsonPath("$.items[0].inputHash").doesNotExist())
+                .andExpect(jsonPath("$.hasNext").value(true));
+        mvc.perform(get("/api/v1/checks?page=1&size=1").header("Authorization", "Bearer after"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].address").doesNotExist())
+                .andExpect(jsonPath("$.items[0].status").value("FAILED"))
+                .andExpect(jsonPath("$.hasNext").value(false));
+        mvc.perform(get("/api/v1/checks").header("Authorization", "Bearer other"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get("/api/v1/checks/{id}", id).header("Authorization", "Bearer other"))
+                .andExpect(status().isNotFound());
     }
 
     @Test void retainsLegalReferencesOnResultLookup() throws Exception {
@@ -154,6 +197,7 @@ class CheckServiceTest {
         assertEquals("FAILED", result.status());
         verify(storage, timeout(1000)).removeRegistryCopy(copy);
         assertNull(result.result());
+        assertEquals(input.address(), service.history(owner, 0, 10).items().getFirst().address());
         assertEquals("CHECK_FAILED", result.failure().get("code"));
     }
 

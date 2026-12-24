@@ -43,8 +43,8 @@ class CheckService {
     void close() { workers.shutdownNow(); }
 
     record Receipt(UUID checkId, String status) {}
-    record Detail(UUID checkId, String status, JsonNode result, Map<String, String> failure) {}
-    record Summary(UUID checkId, String status, OffsetDateTime createdAt) {}
+    record Detail(UUID checkId, String status, String address, JsonNode result, Map<String, String> failure) {}
+    record Summary(UUID checkId, String status, OffsetDateTime createdAt, String address) {}
     record History(List<Summary> items, int page, int size, boolean hasNext) {}
     private record Job(Receipt receipt, UploadStorage.CleanupObject copy) {}
 
@@ -83,7 +83,7 @@ class CheckService {
         var body = payload(req);
         var hash = fingerprint(body);
         // Dispatch only after the upload lock and insert have committed.
-        Job job = tx.execute(s -> claim(user, req.uploadId(), hash));
+        Job job = tx.execute(s -> claim(user, req.uploadId(), hash, req.address().strip()));
         if (req.uploadId() == null || job.copy() != null) {
             if (job.copy() != null) body.put("registry_s3_key", job.copy().objectKey());
             UUID id = job.receipt().checkId();
@@ -98,12 +98,12 @@ class CheckService {
         return job.receipt();
     }
 
-    private Job claim(UUID user, UUID uploadId, String hash) {
+    private Job claim(UUID user, UUID uploadId, String hash, String address) {
         if (uploadId == null) {
             engine.requireConfigured();
             UUID id = UUID.randomUUID();
-            db.sql("INSERT INTO registry_checks(id,user_id,input_hash,status) VALUES(?,?,?,'PROCESSING')")
-                    .params(id, user, hash).update();
+            db.sql("INSERT INTO registry_checks(id,user_id,input_hash,address,status) VALUES(?,?,?,?,'PROCESSING')")
+                    .params(id, user, hash, address).update();
             return new Job(new Receipt(id, "PROCESSING"), null);
         }
         var file = uploads.lockUploads(user, List.of(uploadId)).get(uploadId);
@@ -123,8 +123,8 @@ class CheckService {
         uploads.validateConsent(Set.of(file.consentId()));
         var copy = storage.verifyRegistry(file.bucket(), file.objectKey(), file.fileSizeBytes());
         UUID id = UUID.randomUUID();
-        db.sql("INSERT INTO registry_checks(id,user_id,upload_id,input_hash,status) VALUES(?,?,?,?,'PROCESSING')")
-                .params(id, user, uploadId, hash).update();
+        db.sql("INSERT INTO registry_checks(id,user_id,upload_id,input_hash,address,status) VALUES(?,?,?,?,?,'PROCESSING')")
+                .params(id, user, uploadId, hash, address).update();
         db.sql("UPDATE uploads SET status='CONSUMED',updated_at=CURRENT_TIMESTAMP WHERE id=?").param(uploadId).update();
         return new Job(new Receipt(id, "PROCESSING"), copy);
     }
@@ -153,11 +153,11 @@ class CheckService {
 
     Detail get(UUID user, UUID id) {
         expire(user);
-        return db.sql("SELECT status,result FROM registry_checks WHERE user_id=? AND id=?").params(user, id)
+        return db.sql("SELECT status,result,address FROM registry_checks WHERE user_id=? AND id=?").params(user, id)
                 .query((rs, n) -> {
                     String status = rs.getString(1);
                     String result = rs.getString(2);
-                    return new Detail(id, status, result == null ? null : json.readTree(result),
+                    return new Detail(id, status, rs.getString("address"), result == null ? null : json.readTree(result),
                             "FAILED".equals(status) ? Map.of("code", "CHECK_FAILED", "message", "확인을 완료하지 못했습니다.") : null);
                 }).optional().orElseThrow(CheckService::notFound);
     }
@@ -165,10 +165,10 @@ class CheckService {
     History history(UUID user, int page, int size) {
         if (page < 0 || size < 1 || size > 100) throw UploadException.invalid("page", "조회 범위를 확인해 주세요.");
         expire(user);
-        var list = db.sql("SELECT id,status,created_at FROM registry_checks WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?")
+        var list = db.sql("SELECT id,status,created_at,address FROM registry_checks WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?")
                 .params(user, size + 1, (long) page * size)
                 .query((rs, n) -> new Summary(rs.getObject(1, UUID.class), rs.getString(2),
-                        rs.getObject(3, OffsetDateTime.class))).list();
+                        rs.getObject(3, OffsetDateTime.class), rs.getString("address"))).list();
         return new History(list.subList(0, Math.min(size, list.size())), page, size, list.size() > size);
     }
 }
