@@ -111,6 +111,36 @@ public class AuthService {
         return new LoginResult(tokens.issue(account.id()), new Member(account.id(), account.nickname()));
     }
 
+    /**
+     * 비밀번호로 본인을 다시 확인한 뒤 탈퇴한다. 체크리스트 기록(접수 주소·결과)과 로그인 세션을 지우고
+     * 계정 정보를 비식별화한다. 같은 이메일로 다시 가입할 수 있다.
+     */
+    @Transactional
+    public void withdraw(String authorization, String password) {
+        UUID userId = currentMember(authorization).id();
+        if (!validPasswordLength(password)) {
+            throw AuthException.invalidCredentials();
+        }
+        String hash = db.sql("SELECT password_hash FROM users WHERE id = :id AND status = 'ACTIVE' AND deleted_at IS NULL")
+                .param("id", userId).query(String.class).optional().orElseThrow(AuthException::invalidToken);
+        if (!passwords.matches(password, hash)) {
+            throw AuthException.invalidCredentials();
+        }
+        db.sql("DELETE FROM registry_checks WHERE user_id = :id").param("id", userId).update();
+        db.sql("DELETE FROM refresh_sessions WHERE user_id = :id").param("id", userId).update();
+        int updated = db.sql("""
+                UPDATE users SET status = 'WITHDRAWN', withdrawn_at = CURRENT_TIMESTAMP, deleted_at = CURRENT_TIMESTAMP,
+                    updated_at = CURRENT_TIMESTAMP, email = :email, nickname = '탈퇴한 회원', password_hash = :hash
+                WHERE id = :id AND status = 'ACTIVE' AND deleted_at IS NULL
+                """)
+                .param("email", "withdrawn-" + userId + "@withdrawn.invalid")
+                .param("hash", passwords.encode(UUID.randomUUID().toString()))
+                .param("id", userId).update();
+        if (updated != 1) {
+            throw AuthException.invalidToken();
+        }
+    }
+
     public Member currentMember(String authorization) {
         UUID userId = tokens.requireUserId(authorization);
         return db.sql("SELECT id, nickname FROM users WHERE id = :id AND status = 'ACTIVE' AND deleted_at IS NULL")

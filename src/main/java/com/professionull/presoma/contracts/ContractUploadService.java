@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -37,14 +38,28 @@ class ContractUploadService {
 
     private final JdbcClient db;
     private final UploadStorage storage;
+    private final ApplicationEventPublisher events;
 
-    ContractUploadService(JdbcClient db, UploadStorage storage) {
+    ContractUploadService(JdbcClient db, UploadStorage storage, ApplicationEventPublisher events) {
         this.db = db;
         this.storage = storage;
+        this.events = events;
     }
 
     @Transactional
     public UploadGrant issue(UUID userId, UploadRequest request) {
+        return issue(userId, request, false);
+    }
+
+    @Transactional
+    public UploadGrant issueRegistry(UUID userId, UploadRequest request) {
+        if (!PDF.equals(request.fileType())) {
+            throw UploadException.invalid("fileType", "등기부는 마스킹된 PDF만 올릴 수 있어요.");
+        }
+        return issue(userId, request, true);
+    }
+
+    private UploadGrant issue(UUID userId, UploadRequest request, boolean registry) {
         String name = request.displayName() == null ? "" : request.displayName().strip();
         if (name.isEmpty() || name.length() > 255 || name.chars().anyMatch(Character::isISOControl)) {
             throw UploadException.invalid("displayName", "파일명을 확인해 주세요.");
@@ -69,7 +84,7 @@ class ContractUploadService {
         validateConsent(Set.of(request.consentDocumentId()));
 
         UUID id = UUID.randomUUID();
-        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes());
+        UploadStorage.SignedGrant signed = storage.sign(id, request.fileType(), request.fileSizeBytes(), request.checksumSha256(), registry);
         db.sql("""
                 INSERT INTO uploads (id, user_id, consent_document_id, agreed_at, object_key, display_name,
                                      file_type, file_size_bytes, expires_at, storage_bucket, object_url)
@@ -80,7 +95,7 @@ class ContractUploadService {
                 .param("key", signed.objectKey()).param("name", name).param("fileType", request.fileType())
                 .param("fileSize", request.fileSizeBytes()).param("expiresAt", signed.expiresAt())
                 .param("bucket", signed.bucket()).param("objectUrl", signed.objectUrl()).update();
-        return new UploadGrant(id, signed.uploadUrl(), signed.objectUrl(), signed.headers(),
+        return new UploadGrant(id, signed.uploadUrl(), signed.objectUrl(), signed.fields(),
                 UploadStorage.GRANT_DURATION.toSeconds());
     }
 
@@ -185,6 +200,7 @@ class ContractUploadService {
                     WHERE id = :contractId
                     """).param("contractId", contractId).update();
         }
+        events.publishEvent(new OcrRequested(contractId, attemptId, issued.size()));
         return new Receipt(new Registration(contractId, attemptId, "UPLOADED",
                 target != null && target.hasResult()), false);
     }
@@ -206,7 +222,7 @@ class ContractUploadService {
         }
     }
 
-    private Map<UUID, IssuedUpload> lockUploads(UUID userId, List<UUID> ids) {
+    Map<UUID, IssuedUpload> lockUploads(UUID userId, List<UUID> ids) {
         return db.sql("""
                 SELECT id, consent_document_id, status, expires_at, storage_bucket, object_key, object_url,
                        display_name, file_type, file_size_bytes
@@ -246,7 +262,7 @@ class ContractUploadService {
                   AND c.status IN ('ACTIVE', 'PRIVATE') AND c.deleted_at IS NULL
                   AND o.parent_ocr_result_id IS NOT DISTINCT FROM CAST(:previousAttemptId AS uuid)
                   AND (CASE WHEN CAST(:targetId AS uuid) IS NULL
-                            THEN COALESCE(c.title, '') = :title ELSE c.id = :targetId END)
+                            THEN COALESCE(c.registration_title, c.title, '') = :title ELSE c.id = :targetId END)
                 """).param("uploadId", ids.getFirst()).param("userId", userId).param("title", title)
                 .param("targetId", targetId).param("previousAttemptId", previousAttemptId)
                 .query((row, index) -> new Registration(row.getObject("id", UUID.class),
@@ -268,7 +284,7 @@ class ContractUploadService {
         return new Receipt(prior, true);
     }
 
-    private UUID validateConsent(Set<UUID> consentIds) {
+    UUID validateConsent(Set<UUID> consentIds) {
         Map<String, UUID> current = db.sql("""
                 SELECT DISTINCT ON (document_type) document_type, id
                 FROM consent_documents
@@ -318,7 +334,9 @@ class ContractUploadService {
 
     private record RetakeTarget(UUID id, String status, boolean hasResult) {}
 
-    private record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
+    record OcrRequested(UUID contractId, UUID attemptId, int fileCount) {}
+
+    record IssuedUpload(UUID id, UUID consentId, String status, OffsetDateTime expiresAt, String bucket,
                                 String objectKey, String objectUrl, String displayName, String fileType,
                                 long fileSizeBytes) {}
 }

@@ -47,7 +47,19 @@ public class ContractUploadController {
         return error(UploadException.invalid("contractId", "계약서 ID를 확인해 주세요."));
     }
 
-    @PostMapping("/uploads")
+    @PostMapping(value = "/uploads", params = "purpose")
+    @ResponseStatus(HttpStatus.CREATED)
+    public UploadGrant issueForPurpose(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+                                       @org.springframework.web.bind.annotation.RequestParam("purpose") String purpose,
+                                       @RequestBody UploadRequest request) {
+        UUID user = memberId(authorization);
+        if (!"registry".equals(purpose)) {
+            throw UploadException.invalid("purpose", "등기부는 registry, 계약서는 purpose 생략으로 요청해 주세요.");
+        }
+        return uploads.issueRegistry(user, request);
+    }
+
+    @PostMapping(value = "/uploads", params = "!purpose")
     @ResponseStatus(HttpStatus.CREATED)
     public UploadGrant issue(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
                              @RequestBody UploadRequest request) {
@@ -80,8 +92,8 @@ public class ContractUploadController {
     }
 
     public record UploadRequest(String displayName, String fileType, Long fileSizeBytes,
-                                UUID consentDocumentId, Boolean agreed) {}
-    public record UploadGrant(UUID uploadId, String uploadUrl, String objectUrl, Map<String, String> headers,
+                                UUID consentDocumentId, Boolean agreed, String checksumSha256) {}
+    public record UploadGrant(UUID uploadId, String uploadUrl, String objectUrl, Map<String, String> fields,
                               long expiresIn) {}
     public record RegisterRequest(String title, List<UploadedFile> files, List<UUID> consentDocumentIds) {}
     public record RetakeRequest(UUID previousAttemptId, List<UploadedFile> files, List<UUID> consentDocumentIds) {}

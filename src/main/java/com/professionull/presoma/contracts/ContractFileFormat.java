@@ -2,6 +2,8 @@ package com.professionull.presoma.contracts;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.text.Normalizer;
+import java.util.regex.Pattern;
 import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.Deque;
@@ -14,6 +16,7 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -29,13 +32,39 @@ final class ContractFileFormat {
 
     static void verify(String contentType, byte[] data) {
         if (ContractUploadService.PDF.equals(contentType)) {
-            verifyPdf(data);
+            verifyPdf(data, false);
             return;
         }
         verifyImage(contentType, data);
     }
 
-    private static void verifyPdf(byte[] data) {
+    private static final Pattern RESIDENT_ID = Pattern.compile(
+            "(?<![0-9])[0-9]{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])\\s*[\\p{Pd}−]?\\s*[0-9]{7}(?![0-9])");
+    private static final Pattern SPACING = Pattern.compile("[\\s\\p{Z}\\p{Cf}]+");
+
+    static void verifyRegistry(byte[] data) {
+        verifyPdf(data, true);
+    }
+
+    private static void checkMasking(PDDocument pdf) throws IOException {
+        var stripper = new PDFTextStripper();
+        for (int page = 1; page <= pdf.getNumberOfPages(); page++) {
+            stripper.setStartPage(page);
+            stripper.setEndPage(page);
+            String text = Normalizer.normalize(stripper.getText(pdf), Normalizer.Form.NFKC);
+            String compact = SPACING.matcher(text).replaceAll("");
+            if (compact.isEmpty()) {
+                throw UploadException.invalidFile("REGISTRY_TEXT_REQUIRED",
+                        "모든 페이지에 읽을 수 있는 텍스트가 있는 등기부 PDF를 올려 주세요.");
+            }
+            if (RESIDENT_ID.matcher(text).find() || RESIDENT_ID.matcher(compact).find()) {
+                throw UploadException.invalidFile("REGISTRY_MASKING_REQUIRED",
+                        "주민등록번호를 마스킹한 후 다시 올려 주세요.");
+            }
+        }
+    }
+
+    private static void verifyPdf(byte[] data, boolean registry) {
         if (data.length < 5 || data[0] != '%' || data[1] != 'P' || data[2] != 'D' || data[3] != 'F' || data[4] != '-') {
             throw UploadException.unsupportedType();
         }
@@ -44,6 +73,7 @@ final class ContractFileFormat {
                 throw encryptedPdf();
             }
             verifyPageLimit(pdf.getPages().getCOSObject());
+            if (registry) checkMasking(pdf);
         } catch (InvalidPasswordException exception) {
             throw encryptedPdf();
         } catch (IOException exception) {
