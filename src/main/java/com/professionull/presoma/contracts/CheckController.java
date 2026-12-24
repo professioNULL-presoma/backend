@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -53,14 +54,18 @@ class CheckController {
 
     @GetMapping("/{id}")
     public CheckService.Detail get(@RequestHeader(value="Authorization", required=false) String token,
-                                   @PathVariable("id") UUID id) {
+                                   @PathVariable("id") UUID id,
+                                   HttpServletResponse response) {
+        response.setHeader("Cache-Control", "private, no-store");
         return checks.get(auth.currentMember(token).id(), id);
     }
 
     @GetMapping
     public CheckService.History history(@RequestHeader(value="Authorization", required=false) String token,
                                         @RequestParam(value="page", defaultValue="0") int page,
-                                        @RequestParam(value="size", defaultValue="20") int size) {
+                                        @RequestParam(value="size", defaultValue="20") int size,
+                                        HttpServletResponse response) {
+        response.setHeader("Cache-Control", "private, no-store");
         return checks.history(auth.currentMember(token).id(), page, size);
     }
 }
