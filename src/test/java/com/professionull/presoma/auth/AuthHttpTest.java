@@ -44,7 +44,8 @@ class AuthHttpTest {
         db = JdbcClient.create(source);
         db.sql("""
                 CREATE TABLE users (id UUID PRIMARY KEY, email VARCHAR, nickname VARCHAR, password_hash VARCHAR,
-                    status VARCHAR DEFAULT 'ACTIVE', deleted_at TIMESTAMP, last_login_at TIMESTAMP, updated_at TIMESTAMP)
+                    status VARCHAR DEFAULT 'ACTIVE', deleted_at TIMESTAMP, last_login_at TIMESTAMP, updated_at TIMESTAMP,
+                    withdrawn_at TIMESTAMP)
                 """).update();
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V8__create_refresh_sessions.sql"))
                 .execute(source);
@@ -140,6 +141,42 @@ class AuthHttpTest {
         assertError(sessionRequest("refresh", previousId, previousCookie), 401, "INVALID_TOKEN");
         assertEquals(200, mvc.perform(sessionRequest("refresh", nextId, refreshCookie(nextLogin)))
                 .andReturn().getResponse().getStatus());
+    }
+
+    @Test
+    void withdrawalRequiresPasswordAndDeletesCheckHistoryAndSessions() throws Exception {
+        db.sql("CREATE TABLE registry_checks (id UUID PRIMARY KEY, user_id UUID, address VARCHAR, result VARCHAR)").update();
+        UUID other = UUID.randomUUID();
+        db.sql("INSERT INTO users(id, nickname, email) VALUES (?, ?, ?)").params(other, "다른", "other@example.invalid").update();
+        db.sql("INSERT INTO registry_checks(id, user_id, address) VALUES (?, ?, ?), (?, ?, ?)")
+                .params(UUID.randomUUID(), member, "가상시 예시로 1 0101호", UUID.randomUUID(), other, "가상시 예시로 2").update();
+        var login = loginWithRefreshCookie();
+        var sessionId = json.readTree(login.getContentAsByteArray()).at("/data/sessionId").asString();
+        var cookie = refreshCookie(login);
+
+        assertError(delete("/api/v1/users/me").contentType("application/json").content("{\"password\":\"wrong123\"}")
+                .header("Authorization", bearer), 401, "INVALID_CREDENTIALS");
+        assertError(delete("/api/v1/users/me").contentType("application/json").content("{\"password\":\"correct123\"}"),
+                401, "AUTHENTICATION_REQUIRED");
+        assertEquals(1, db.sql("SELECT COUNT(*) FROM registry_checks WHERE user_id = ?").param(member).query(Integer.class).single());
+
+        var withdrawn = mvc.perform(delete("/api/v1/users/me").contentType("application/json")
+                .content("{\"password\":\"correct123\"}").header("Authorization", bearer)).andReturn().getResponse();
+        assertEquals(204, withdrawn.getStatus());
+        assertTrue(withdrawn.getHeader("Set-Cookie").contains("Max-Age=0"));
+        assertEquals(0, db.sql("SELECT COUNT(*) FROM registry_checks WHERE user_id = ?").param(member).query(Integer.class).single());
+        assertEquals(1, db.sql("SELECT COUNT(*) FROM registry_checks WHERE user_id = ?").param(other).query(Integer.class).single());
+        assertEquals(0, db.sql("SELECT COUNT(*) FROM refresh_sessions WHERE user_id = ?").param(member).query(Integer.class).single());
+        var row = db.sql("SELECT status, email, nickname FROM users WHERE id = ?").param(member)
+                .query((rs, i) -> List.of(rs.getString(1), rs.getString(2), rs.getString(3))).single();
+        assertEquals("WITHDRAWN", row.get(0));
+        assertFalse(row.get(1).contains("member@example.invalid"));
+        assertEquals("탈퇴한 회원", row.get(2));
+
+        assertError(get("/api/auth/me").header("Authorization", bearer), 401, "INVALID_TOKEN");
+        assertError(sessionRequest("refresh", sessionId, cookie), 401, "INVALID_TOKEN");
+        assertError(post("/api/v1/sessions").contentType("application/json")
+                .content("{\"email\":\"member@example.invalid\",\"password\":\"correct123\"}"), 401, "INVALID_CREDENTIALS");
     }
 
     private MockHttpServletResponse loginWithRefreshCookie() throws Exception {

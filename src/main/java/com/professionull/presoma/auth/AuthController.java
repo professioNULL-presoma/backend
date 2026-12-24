@@ -13,6 +13,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -88,6 +89,15 @@ public class AuthController {
         }
     }
 
+    @DeleteMapping(value = "/v1/users/me", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void withdraw(@RequestBody WithdrawRequest request,
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            HttpServletResponse response) {
+        auth.withdraw(authorization, request.password());
+        setRefreshCookie(response, "", Duration.ZERO);
+    }
+
     private static void setRefreshCookie(HttpServletResponse response, String token, Duration maxAge) {
         response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(REFRESH_COOKIE, token)
                 .path("/api/v1/sessions").httpOnly(true).secure(true).sameSite("Strict")
@@ -133,6 +143,7 @@ public class AuthController {
     public record SessionRequest(UUID sessionId) {}
     public record AccessToken(String accessToken, String tokenType, long expiresIn) {}
     public record LoginRequest(String email, String password) {}
+    public record WithdrawRequest(String password) {}
     public record SignupResult(UUID userId) {}
     public record Member(UUID id, String nickname) {}
     public record LoginResult(String accessToken, Member user) {}
